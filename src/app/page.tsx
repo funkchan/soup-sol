@@ -104,6 +104,7 @@ function SettlementModal({ circle, split, settlement, onClose, onUpdated, onMana
   }, []);
 
   useEffect(() => {
+    setActionPath("");
     const controller = new AbortController();
     fetch(`/api/settlements/${encodeURIComponent(settlement.id)}`, { signal: controller.signal }).then(async (response) => {
       const data = await response.json() as { settlement?: Settlement; demoAllowed?: boolean; error?: string; actionPath?: string };
@@ -160,7 +161,7 @@ function SettlementModal({ circle, split, settlement, onClose, onUpdated, onMana
   const amount = quote && decimals !== undefined ? (settlement.amountUsd / quote.usd).toFixed(decimals).replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "") : null;
   const payment = stored.payment;
   const payUrl = payment?.status === "PENDING" && !payment.demoOnly ? createSolanaPayUrl(stored) : null;
-  const actionUrl = origin ? new URL(actionPath || `/api/actions/settle/${encodeURIComponent(settlement.id)}`, origin).toString() : "";
+  const actionUrl = origin && actionPath ? new URL(actionPath, origin).toString() : "";
   const blinkUrl = actionUrl ? `https://dial.to/?action=${encodeURIComponent(`solana-action:${actionUrl}`)}` : "";
   const shielded = quote?.guard === "BLOCKED" && autoShield;
   const shieldAmount = shieldQuote ? (settlement.amountUsd / shieldQuote.usd).toFixed(tokens.USDC.decimals).replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "") : null;

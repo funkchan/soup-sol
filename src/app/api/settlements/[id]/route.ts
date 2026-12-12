@@ -10,7 +10,7 @@ export const dynamic = "force-dynamic";
 type Context = { params: Promise<{ id: string }> };
 
 export function GET(request: Request, { params }: Context) {
-  return withVisitor(request, { bind: true }, async () => {
+  return withVisitor(request, {}, async () => {
     try {
       const { id } = await params;
       const data = await withStore((circles) => {

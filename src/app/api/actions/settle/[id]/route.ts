@@ -6,7 +6,7 @@ import { getQuoteResponse } from "@/lib/fx-server";
 import { tokens, type TokenSymbol } from "@/lib/coingecko";
 import { actionHeaders } from "@/lib/action-headers";
 import { externalOrigin, readJson, RequestError } from "@/lib/request-origin";
-import { actionPathFor, withBlink } from "@/lib/visitor";
+import { actionPathFor, allowAction, withBlink } from "@/lib/visitor";
 import { currentVisitor } from "@/lib/visitor-context";
 
 export const dynamic = "force-dynamic";
@@ -14,12 +14,14 @@ export const dynamic = "force-dynamic";
 type Context = { params: Promise<{ id: string }> };
 const headers = { ...actionHeaders, "Cache-Control": "no-store" };
 const missing = () => Response.json({ message: "Settlement not found." }, { status: 404, headers });
+const limited = () => Response.json({ message: "Too many action requests. Please wait a moment." }, { status: 429, headers: { ...headers, "Retry-After": "60" } });
 
 export function OPTIONS() {
   return new Response(null, { status: 204, headers });
 }
 
 export async function GET(request: Request, { params }: Context) {
+  if (!allowAction(request)) return limited();
   const { id } = await params;
   return withBlink(request, id, missing, async () => {
   try {
@@ -55,6 +57,7 @@ export async function GET(request: Request, { params }: Context) {
 }
 
 export async function POST(request: Request, { params }: Context) {
+  if (!allowAction(request)) return limited();
   const { id } = await params;
   return withBlink(request, id, missing, async () => {
   try {

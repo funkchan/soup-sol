@@ -6,7 +6,7 @@ import { withVisitor } from "@/lib/visitor";
 export const dynamic = "force-dynamic";
 
 export function GET(request: Request) {
-  return withVisitor(request, { bind: true }, async () => {
+  return withVisitor(request, {}, async () => {
     return Response.json({ circles: await withStore((circles) => circles) }, { headers: { "Cache-Control": "no-store" } });
   });
 }
