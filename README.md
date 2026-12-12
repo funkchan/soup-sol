@@ -30,10 +30,14 @@ npm run build
 
 ```sh
 docker build -t soup-sol .
-docker run -p 3000:3000 --env-file .env.local soup-sol
+docker run -p 127.0.0.1:3000:3000 --init --restart unless-stopped --env-file .env.local soup-sol
 ```
 
-The container stores data in `/tmp/soup-data` by default; mount a writable volume there to persist it across container replacement. The prototype's security limitations below still apply.
+Set `SOUP_SESSION_SECRET` in `.env.local` to a secret of at least 32 characters, and set `SOUP_PUBLIC_ORIGIN=https://soup.selfhosters.me` for this deployment. `SOUP_TRUSTED_IP_HEADER` defaults to `cf-connecting-ip`; change it only to a header supplied by your trusted proxy.
+
+Never expose port 3000 publicly: the app trusts `cf-connecting-ip` behind Cloudflare Tunnel, and direct access would allow clients to spoof rate-limit addresses. Only expose the app through a trusted proxy that overwrites this header.
+
+The per-visitor store keeps up to 200 sessions, expiring after 24 hours of inactivity. It uses `/tmp/soup-data` in the container by default; mount a writable volume there to persist it across container replacement. The prototype's security limitations below still apply.
 
 ## What's here
 
