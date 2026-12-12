@@ -1,2 +1,37 @@
-# soup-sol
-Group savings goals and expense splitting app with multi-token Solana Pay settlement
+# SOUP
+
+SOUP (Save, Owe, Unite, Pay) is a standalone Next.js 15 App Router prototype for shared circle goals and expenses. It includes a responsive dashboard, token quote and liquidity checks, and Solana Pay / Blink settlements.
+
+## Get started
+
+Requires Node.js 20.9 or newer.
+
+The lockfile overrides Next 15's PostCSS and the Solana SDK's Jayson client to patched versions. Jayson 5 changes TCP/TLS framing; the SDK uses its browser-style HTTP client instead. Recheck these overrides when upgrading either dependency.
+
+With npm 11's install-script policy, `bufferutil`, `utf-8-validate`, `fsevents`, and `esbuild` install scripts are explicitly denied. WebSockets use their JavaScript fallback, and published platform binaries are used where available. Older npm versions may not enforce `allowScripts`; use npm 11 if you need that policy.
+
+```sh
+npm install
+cp .env.example .env.local
+npm run dev
+```
+
+Open [http://localhost:3000](http://localhost:3000). Add a CoinGecko Demo or Pro API key as `COINGECKO_API_KEY` for live quotes, and an Alchemy key as `ALCHEMY_API_KEY` for Solana mainnet RPC. Keys are server-side only. Without an Alchemy key, known-token requests can be prepared, but live verification and Blink transactions require RPC; custom-mint payment requests also require RPC to validate the mint. Set `SOUP_DEMO_MODE=true` to explicitly enable demo confirmation when an Alchemy key is present. Demo confirmation is clearly marked and does not send or verify funds.
+
+```sh
+npm run typecheck
+npm test
+npm run build
+```
+
+## What's here
+
+- On first request, the server seeds `.data/soup-store.json` from `src/lib/schema.ts`. Use **Manage** to create, edit, or delete circles, members, pots, and splits. Deleting a member requires first reassigning their splits. A split, its payer's wallet, and its circle cannot be deleted or financially edited once a payment request exists. Manually marking a split settled is not on-chain verification. The file is local to the server and is not suitable for multiple server processes or serverless deployments.
+- `GET /api/health`, `GET /api/circles`, and `GET /api/fx?token=SOL|USDC|JUP|BONK|WIF` provide health, stored data, and live USD quotes. `GET /api/fx?mint=<address>` looks up a custom Solana mint with CoinGecko Onchain. For custom mints, the 24-hour change is unavailable unless the requested mint is the deepest pool's base token.
+- Liquidity Guard checks the largest pool returned by CoinGecko's first page: below $50,000 is blocked, $50,000 to below $250,000 is caution, and $250,000 or more is safe only when the absolute 24-hour price change is below 15%. Missing data is unavailable, not safe. This is a basic indication, **not** a guarantee of liquidity, execution price, or token safety.
+- The settlement dialog creates a fixed-amount mainnet Solana Pay request and unique reference after a fresh server-side quote and passing guard check. Auto-shield selects USDC when the chosen asset is blocked; it does not perform a swap. The resulting quote is fixed, does not expire, and cannot be changed or cancelled, even if the market moves; verify the amount and recipient before paying. Do not pay the same request twice.
+- `/actions.json` maps `/api/actions/**`; `/api/actions/settle/[id]` provides Blink metadata and an unsigned transaction after a request has been prepared in SOUP. `POST /api/settlements/[id]/verify` checks recent confirmed signatures for the reference and validates the transfer and recipient's balance increase before saving a receipt. The lookup considers the most recent 100 signatures.
+
+## Prototype limitations
+
+All seeded circles, balances, dates, and recipient addresses are examples. **Do not send funds to the sample addresses.** Replace them with verified, on-curve wallets before preparing a payment. This prototype has no access control: anyone with network access can read and modify the store. Run it only on a trusted local machine. Payments support SOL and classic SPL tokens, not Token-2022; recipient token-account creation may incur rent. The app does not custody or sign transactions. It is not production-ready and has not undergone an independent security review.

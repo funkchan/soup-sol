@@ -1,0 +1,71 @@
+"use client";
+
+import { useState, type FormEvent } from "react";
+import type { Circle, Goal, Member, Split } from "@/lib/schema";
+
+type Kind = "circle" | "members" | "goals" | "splits";
+type Item = Circle | Member | Goal | Split;
+type Field = { key: string; label: string; type?: string; options?: { value: string; label: string }[] };
+
+export function CircleEditor({ circle, onChange, onClose }: { circle: Circle; onChange: (circles: Circle[]) => void; onClose: () => void }) {
+  const [kind, setKind] = useState<Kind>("circle");
+  const [selected, setSelected] = useState(circle.id);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const entries: Item[] = kind === "circle" ? [circle] : circle[kind];
+  const current = entries.find((item) => item.id === selected);
+  const people = circle.members.map((person) => ({ value: person.id, label: person.name }));
+  const fields: Record<Kind, Field[]> = {
+    circle: [{ key: "name", label: "Name" }, { key: "description", label: "Description" }, { key: "emoji", label: "Emoji" }],
+    members: [{ key: "name", label: "Name" }, { key: "initials", label: "Initials" }, { key: "color", label: "Color" }, { key: "wallet", label: "Solana wallet" }],
+    goals: [{ key: "name", label: "Name" }, { key: "description", label: "Description" }, { key: "savedUsd", label: "Saved USD", type: "number" }, { key: "targetUsd", label: "Target USD", type: "number" }, { key: "emoji", label: "Emoji" }, { key: "color", label: "Color", options: ["peach", "yellow", "sage"].map((value) => ({ value, label: value })) }, { key: "due", label: "Due" }],
+    splits: [{ key: "name", label: "Name" }, { key: "emoji", label: "Emoji" }, { key: "paidBy", label: "Paid by", options: people }, { key: "date", label: "Date" }, { key: "totalUsd", label: "Total USD", type: "number" }, { key: "yourShareUsd", label: "Your share USD", type: "number" }, { key: "status", label: "Status", options: [{ value: "unsettled", label: "Unsettled" }, { value: "settled", label: "Settled (manual)" }] }],
+  };
+  const defaults: Record<string, string | number> = { emoji: "🍲", color: kind === "members" ? "#d7a07d" : "peach", savedUsd: 0, targetUsd: 100, totalUsd: 1, yourShareUsd: 1, date: new Date().toLocaleDateString(), status: "unsettled", paidBy: people[0]?.value ?? "" };
+  const values = current ? Object.fromEntries(Object.entries(current)) : defaults;
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const body: Record<string, unknown> = {};
+    for (const field of fields[kind]) body[field.key] = field.type === "number" ? Number(form.get(field.key)) : form.get(field.key);
+    if (kind === "goals") body.contributors = form.getAll("contributors");
+    if (kind === "circle" && !current) {
+      body.member = { name: form.get("memberName"), initials: form.get("memberInitials"), color: "#d7a07d", wallet: form.get("memberWallet") };
+    }
+    await mutate(current ? "PATCH" : "POST", body);
+  }
+
+  async function mutate(method: "POST" | "PATCH" | "DELETE", body?: unknown) {
+    setBusy(true);
+    setError("");
+    const base = kind === "circle" ? "/api/circles" : `/api/circles/${encodeURIComponent(circle.id)}/${kind}`;
+    const url = current ? `${base}/${encodeURIComponent(current.id)}` : base;
+    try {
+      const response = await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+      const data = await response.json() as { circles?: Circle[]; error?: string };
+      if (!response.ok || !data.circles) throw new Error(data.error ?? "Could not save changes.");
+      onChange(data.circles);
+      if (kind === "circle" && !current) onClose();
+      else if (method === "DELETE") { setKind("circle"); setSelected(circle.id); }
+      else if (!current) setSelected(data.circles.find((entry) => entry.id === circle.id)?.[kind as "members" | "goals" | "splits"].at(-1)?.id ?? "");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save changes.");
+    } finally { setBusy(false); }
+  }
+
+  return <div className="modal-backdrop"><section className="modal" role="dialog" aria-modal="true" aria-labelledby="editor-title">
+    <div className="modal-head"><h2 id="editor-title">Manage your circle</h2><button className="icon-button" onClick={onClose} aria-label="Close editor">×</button></div>
+    <label className="editor-label">What to manage<select value={kind} onChange={(event) => { const next = event.target.value as Kind; setKind(next); setSelected(next === "circle" ? circle.id : ""); setError(""); }}>
+      <option value="circle">Circles</option><option value="members">Members</option><option value="goals">Pots</option><option value="splits">Splits</option>
+    </select></label>
+    <label className="editor-label">Choose an item<select value={selected} onChange={(event) => setSelected(event.target.value)}><option value="">Create new</option>{entries.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>
+    <form key={`${kind}-${selected}`} onSubmit={(event) => void save(event)}>
+      {fields[kind].map((field) => <label className="editor-label" key={field.key}>{field.label}{field.options ? <select name={field.key} defaultValue={String(values[field.key] ?? "")} required>{field.options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select> : <input name={field.key} type={field.type ?? "text"} step={field.type === "number" ? "any" : undefined} defaultValue={String(values[field.key] ?? "")} required={field.key !== "description" && field.key !== "due"} />}</label>)}
+      {kind === "goals" && <fieldset className="editor-label"><legend>Contributors</legend>{people.map((person) => <label key={person.value}><input type="checkbox" name="contributors" value={person.value} defaultChecked={current ? (current as Goal).contributors.includes(person.value) : false} /> {person.label} </label>)}</fieldset>}
+      {kind === "circle" && !current && <><label className="editor-label">First member name<input name="memberName" required /></label><label className="editor-label">Initials<input name="memberInitials" required /></label><label className="editor-label">First member Solana wallet<input name="memberWallet" required /></label></>}
+      {error && <p className="error-text" role="alert">{error}</p>}
+      <div className="editor-actions"><button className="settle-button" disabled={busy} type="submit">{current ? "Save changes" : "Create"}</button>{current && <button className="settle-button" disabled={busy} type="button" onClick={() => { if (window.confirm("Delete this item?")) void mutate("DELETE"); }}>Delete</button>}</div>
+    </form>
+  </section></div>;
+}

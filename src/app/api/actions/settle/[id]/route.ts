@@ -1,0 +1,67 @@
+import type { ActionGetResponse } from "@solana/actions";
+import { PublicKey } from "@solana/web3.js";
+import { findPayment, buildTransfer, PaymentError, rpcConnection } from "@/lib/settlement-server";
+import { withStore } from "@/lib/store";
+import { getQuoteResponse } from "@/lib/fx-server";
+import { tokens, type TokenSymbol } from "@/lib/coingecko";
+import { actionHeaders } from "@/lib/action-headers";
+
+type Context = { params: Promise<{ id: string }> };
+const headers = { ...actionHeaders, "Cache-Control": "no-store" };
+
+export function OPTIONS() {
+  return new Response(null, { status: 204, headers });
+}
+
+export async function GET(request: Request, { params }: Context) {
+  try {
+    const { id } = await params;
+    const { settlement, title } = await withStore((circles) => {
+      const { circle, settlement } = findPayment(circles, id);
+      return { settlement, title: circle.splits.find((split) => split.id === settlement.splitId)?.name ?? settlement.splitId };
+    });
+    const payment = settlement.payment;
+    const origin = new URL(request.url).origin;
+    const label = payment ? `Pay ${payment.amount} ${payment.symbol}` : "Prepare payment in SOUP";
+    const symbol = !payment || payment.mint === null ? (payment ? "SOL" : "USDC") : (Object.keys(tokens) as TokenSymbol[]).find((key) => key !== "SOL" && tokens[key].mint === payment.mint);
+    const search = symbol ? new URLSearchParams({ token: symbol }) : new URLSearchParams({ mint: payment!.mint! });
+    const current = await getQuoteResponse(search);
+    const quote: unknown = await current.json();
+    const currentPrice = current.ok && quote && typeof quote === "object" && "usd" in quote && typeof quote.usd === "number" ? `Current CoinGecko price: $${quote.usd}.` : "Current CoinGecko quote unavailable.";
+    const metadata = {
+      type: "action",
+      icon: new URL("/icon.svg", origin).toString(),
+      title: `Settle ${title}`,
+      description: payment ? `$${settlement.amountUsd.toFixed(2)} · Fixed at $${payment.quoteUsd} per ${payment.symbol}, quoted ${payment.quotedAt}. ${currentPrice} Confirm recipient and amount in your wallet.` : `${currentPrice} Open SOUP to choose a token and prepare a payment.`,
+      label,
+      disabled: !payment || payment.status !== "PENDING",
+      links: { actions: [{ type: "transaction", label, href: `/api/actions/settle/${encodeURIComponent(id)}` }] },
+    } satisfies ActionGetResponse;
+    return Response.json(metadata, { headers });
+  } catch (error) {
+    if (error instanceof PaymentError) return Response.json({ error: error.message }, { status: error.status, headers });
+    console.error("Blink metadata failed.");
+    return Response.json({ error: "Could not load action." }, { status: 500, headers });
+  }
+}
+
+export async function POST(request: Request, { params }: Context) {
+  try {
+    const body: unknown = await request.json();
+    if (!body || typeof body !== "object" || !("account" in body) || typeof body.account !== "string") return Response.json({ error: "A valid account is required." }, { status: 400, headers });
+    let payer: PublicKey;
+    try { payer = new PublicKey(body.account); } catch { return Response.json({ error: "A valid account is required." }, { status: 400, headers }); }
+    if (!PublicKey.isOnCurve(payer.toBytes())) return Response.json({ error: "Account must be a signing wallet." }, { status: 400, headers });
+    const { id } = await params;
+    const settlement = await withStore((circles) => findPayment(circles, id).settlement);
+    if (!settlement.payment || settlement.payment.status !== "PENDING") throw new PaymentError("Prepare a pending payment in SOUP first.", 409);
+    const { blockhash } = await rpcConnection().getLatestBlockhash("confirmed");
+    const transaction = buildTransfer(settlement, payer, blockhash);
+    return Response.json({ transaction: transaction.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64"), message: "Review and sign this SOUP settlement." }, { headers });
+  } catch (error) {
+    if (error instanceof PaymentError) return Response.json({ error: error.message }, { status: error.status, headers });
+    if (error instanceof SyntaxError) return Response.json({ error: "Invalid JSON." }, { status: 400, headers });
+    console.error("Blink transaction failed.");
+    return Response.json({ error: "Could not create transaction. Please try again." }, { status: 502, headers });
+  }
+}
