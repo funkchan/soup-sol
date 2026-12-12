@@ -3,7 +3,7 @@ import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { requestIsHttps } from "./request-origin";
-import { dataDirectory, sessionIsBusy, sessionStorePath } from "./store";
+import { dataDirectory, holdSession, releaseSession, sessionIsBusy, sessionStorePath, StoreLimitError } from "./store";
 import { legacyStoreAllowed, visitorContext, type VisitorMode } from "./visitor-context";
 
 export const SESSION_COOKIE = "soup_session";
@@ -39,7 +39,7 @@ type Runtime = {
 };
 
 type Opened =
-  | { type: "ready"; mode: VisitorMode; setCookie?: string }
+  | { type: "ready"; mode: VisitorMode; setCookie?: string; clearPlain?: boolean; busy?: string }
   | { type: "reject" };
 
 function runtime(): Runtime {
@@ -123,12 +123,27 @@ function trustedHops(): number {
   return 0;
 }
 
+function expandSide(side: string): string[] | null {
+  if (side === "") return [];
+  const parts = side.split(":");
+  const groups: string[] = [];
+  for (let index = 0; index < parts.length; index++) {
+    const part = parts[index];
+    if (!part.includes(".")) { groups.push(part); continue; }
+    if (index !== parts.length - 1 || !isIpv4(part)) return null;
+    const [a, b, c, d] = part.split(".").map((octet) => Number(octet));
+    groups.push(((a << 8) | b).toString(16), ((c << 8) | d).toString(16));
+  }
+  return groups;
+}
+
 function parseIpv6(value: string): bigint | null {
   if (value.includes(":::")) return null;
   const halves = value.split("::");
   if (halves.length > 2) return null;
-  const head = halves[0] === "" ? [] : halves[0].split(":");
-  const tail = halves.length === 2 ? (halves[1] === "" ? [] : halves[1].split(":")) : [];
+  const head = expandSide(halves[0]);
+  const tail = halves.length === 2 ? expandSide(halves[1]) : [];
+  if (!head || !tail) return null;
   if (halves.length === 1 && head.length !== 8) return null;
   const missing = halves.length === 2 ? 8 - head.length - tail.length : 0;
   if (missing < 0) return null;
@@ -172,7 +187,9 @@ export function clientKey(request: Request): string {
     const normalized = index >= 0 && index < parts.length ? normalizeClientIp(parts[index]) : null;
     if (normalized) return normalized;
   }
-  return "unknown";
+  const cookie = readCookie(request);
+  const session = cookie.raw ? verifySessionToken(cookie.raw) : null;
+  return session ? `session:${session}` : "anonymous";
 }
 
 function syncRateDirectory(rt: Runtime) {
@@ -218,20 +235,29 @@ function takeGlobal(rt: Runtime, max: number, now: number): boolean {
   return true;
 }
 
-function readCookie(request: Request): string | null {
+function readCookie(request: Request): { raw: string | null; clearPlain: boolean } {
   const header = request.headers.get("cookie");
-  if (!header) return null;
+  const secure = requestIsHttps(request);
+  if (!header) return { raw: null, clearPlain: false };
   let sawSessionCookie = false;
+  let clearPlain = false;
+  let token: string | null = null;
   for (const part of header.split(";")) {
     const eq = part.indexOf("=");
     if (eq === -1) continue;
-    if (!COOKIE_NAMES.has(part.slice(0, eq).trim())) continue;
+    const name = part.slice(0, eq).trim();
+    if (secure && name === SESSION_COOKIE) { clearPlain = true; continue; }
+    if (!(secure ? name === HOST_SESSION_COOKIE : COOKIE_NAMES.has(name))) continue;
     sawSessionCookie = true;
     let value = "";
     try { value = decodeURIComponent(part.slice(eq + 1).trim()); } catch { continue; }
-    if (verifySessionToken(value)) return value;
+    if (token === null && verifySessionToken(value)) token = value;
   }
-  return sawSessionCookie ? "" : null;
+  return { raw: token ?? (sawSessionCookie ? "" : null), clearPlain };
+}
+
+function clearPlainCookie(): string {
+  return `${SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0; Secure`;
 }
 
 export function sessionCookie(token: string, request: Request): string {
@@ -373,7 +399,9 @@ async function hydrate() {
       rt.registry.set(match[1], previous === undefined ? info.mtimeMs : Math.max(previous, info.mtimeMs));
     } catch { /* file disappeared */ }
   }
-  const removed = await evictExpired(rt.registry, Date.now()) || await evictOverflow(rt.registry, false);
+  const expired = await evictExpired(rt.registry, Date.now());
+  const overflow = await evictOverflow(rt.registry, false);
+  const removed = expired || overflow;
   rt.persistedSeen = new Map(rt.registry);
   rt.hydrated = true;
   if (removed) await persist(dir, rt.registry);
@@ -411,40 +439,50 @@ function cookieFor(id: string, request: Request): string {
   return sessionCookie(issueSessionToken(id), request);
 }
 
+function readySession(id: string, request: Request, clearPlain: boolean): Opened {
+  holdSession(id);
+  return { type: "ready", mode: { kind: "session", id }, setCookie: cookieFor(id, request), clearPlain, busy: id };
+}
+
 async function openVisitor(request: Request, write: boolean): Promise<Opened> {
   return lock(async () => {
     const rt = runtime();
     syncRateDirectory(rt);
     await hydrate();
     const now = Date.now();
-    const raw = readCookie(request);
-    const verified = raw ? verifySessionToken(raw) : null;
-    const forged = raw !== null && !verified;
+    const cookie = readCookie(request);
+    const verified = cookie.raw ? verifySessionToken(cookie.raw) : null;
+    const forged = cookie.raw !== null && !verified;
     const ip = clientKey(request);
     if (verified) {
-      const known = rt.registry.has(verified) || await hasStoreFile(verified);
-      if (known) {
+      const listed = rt.registry.has(verified);
+      const seen = rt.registry.get(verified);
+      const expired = seen !== undefined && now - seen > VISITOR_TTL_MS;
+      const fileExists = await hasStoreFile(verified);
+      if (listed || fileExists) {
         if (write && !take(rt.writes, ip, rateLimit("SOUP_WRITE_RATE_LIMIT", WRITE_LIMIT), now)) return { type: "reject" };
-        await remember(verified, now, write);
-        if (!rt.registry.has(verified)) return { type: "ready", mode: { kind: "seed" } };
-        return { type: "ready", mode: { kind: "session", id: verified }, setCookie: cookieFor(verified, request) };
+        await remember(verified, now, write || (fileExists && !listed && !expired));
+        if (!rt.registry.has(verified)) return { type: "ready", mode: { kind: "seed" }, clearPlain: cookie.clearPlain };
+        return readySession(verified, request, cookie.clearPlain);
       }
-      if (!write) return { type: "ready", mode: { kind: "seed" } };
+      if (!write) return { type: "ready", mode: { kind: "seed" }, clearPlain: cookie.clearPlain };
     }
-    if (!forged && !verified && legacyStoreAllowed()) return { type: "ready", mode: { kind: "legacy" } };
-    if (!write) return { type: "ready", mode: { kind: "seed" } };
+    if (!forged && !verified && legacyStoreAllowed()) return { type: "ready", mode: { kind: "legacy" }, clearPlain: cookie.clearPlain };
+    if (!write) return { type: "ready", mode: { kind: "seed" }, clearPlain: cookie.clearPlain };
     if (!take(rt.writes, ip, rateLimit("SOUP_WRITE_RATE_LIMIT", WRITE_LIMIT), now)) return { type: "reject" };
     if (!take(rt.binds, ip, rateLimit("SOUP_BIND_RATE_LIMIT", BIND_LIMIT), now)) return { type: "reject" };
     if (!takeGlobal(rt, rateLimit("SOUP_BIND_GLOBAL_LIMIT", GLOBAL_BIND_LIMIT), now)) return { type: "reject" };
     const id = verified ?? freshId();
     await remember(id, now, true);
-    return { type: "ready", mode: { kind: "session", id }, setCookie: cookieFor(id, request) };
+    return readySession(id, request, cookie.clearPlain);
   });
 }
 
-function withSetCookie(response: Response, setCookie: string): Response {
+function applyCookies(response: Response, opened: Extract<Opened, { type: "ready" }>): Response {
+  const cookies = [opened.setCookie, opened.clearPlain ? clearPlainCookie() : undefined].filter((cookie): cookie is string => Boolean(cookie));
+  if (cookies.length === 0) return response;
   const headers = new Headers(response.headers);
-  headers.append("Set-Cookie", setCookie);
+  for (const cookie of cookies) headers.append("Set-Cookie", cookie);
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
@@ -453,8 +491,15 @@ export async function withVisitor(request: Request, options: { write?: boolean }
   if (opened.type === "reject") {
     return Response.json({ error: "Too many changes from this network. Please wait a moment and try again." }, { status: 429, headers: { "Cache-Control": "no-store", "Retry-After": "60" } });
   }
-  const response = await visitorContext.run(opened.mode, run);
-  return opened.setCookie ? withSetCookie(response, opened.setCookie) : response;
+  try {
+    const response = await visitorContext.run(opened.mode, run);
+    return applyCookies(response, opened);
+  } catch (error) {
+    if (error instanceof StoreLimitError) return applyCookies(Response.json({ error: error.message }, { status: 413 }), opened);
+    throw error;
+  } finally {
+    if (opened.busy) releaseSession(opened.busy);
+  }
 }
 
 export function allowAction(request: Request): boolean {
@@ -463,28 +508,40 @@ export function allowAction(request: Request): boolean {
   return take(rt.actions, clientKey(request), rateLimit("SOUP_ACTION_RATE_LIMIT", ACTION_LIMIT), Date.now());
 }
 
-async function blinkMode(request: Request, settlementId: string): Promise<VisitorMode | null> {
+function sessionUsable(id: string, now: number): boolean {
+  const seen = runtime().registry.get(id);
+  return seen !== undefined && now - seen <= VISITOR_TTL_MS;
+}
+
+async function blinkMode(request: Request, settlementId: string): Promise<{ mode: VisitorMode; busy?: string } | null> {
   return lock(async () => {
     await hydrate();
+    const now = Date.now();
     const key = new URL(request.url).searchParams.get("k");
     if (key !== null) {
       const id = verifyBlinkKey(key, settlementId);
-      if (!id || !runtime().registry.has(id)) return null;
-      return { kind: "session", id };
+      if (!id || !sessionUsable(id, now)) return null;
+      holdSession(id);
+      return { mode: { kind: "session", id }, busy: id };
     }
-    const raw = readCookie(request);
-    const verified = raw ? verifySessionToken(raw) : null;
-    if (raw !== null && !verified) return { kind: "seed" };
-    if (verified) return runtime().registry.has(verified) ? { kind: "session", id: verified } : { kind: "seed" };
-    if (legacyStoreAllowed()) return { kind: "legacy" };
-    return { kind: "seed" };
+    const cookie = readCookie(request);
+    const verified = cookie.raw ? verifySessionToken(cookie.raw) : null;
+    if (cookie.raw !== null && !verified) return { mode: { kind: "seed" } };
+    if (verified) {
+      if (!sessionUsable(verified, now)) return { mode: { kind: "seed" } };
+      holdSession(verified);
+      return { mode: { kind: "session", id: verified }, busy: verified };
+    }
+    if (legacyStoreAllowed()) return { mode: { kind: "legacy" } };
+    return { mode: { kind: "seed" } };
   });
 }
 
 export async function withBlink(request: Request, settlementId: string, deny: () => Response, run: () => Promise<Response>): Promise<Response> {
-  const mode = await blinkMode(request, settlementId);
-  if (!mode) return deny();
-  return visitorContext.run(mode, run);
+  const opened = await blinkMode(request, settlementId);
+  if (!opened) return deny();
+  try { return await visitorContext.run(opened.mode, run); }
+  finally { if (opened.busy) releaseSession(opened.busy); }
 }
 
 export async function setSessionSeen(id: string, seen: number): Promise<void> {

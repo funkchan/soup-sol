@@ -14,6 +14,11 @@ const shared = globalThis as typeof globalThis & {
 
 const DEFAULT_MAX_STORE_BYTES = 256 * 1024;
 
+export class StoreLimitError extends Error {
+  readonly status = 413;
+  constructor() { super("This demo is full. Remove something and try again."); }
+}
+
 export function dataDirectory(): string {
   return process.env.SOUP_DATA_DIR ? path.resolve(process.env.SOUP_DATA_DIR) : path.join(process.cwd(), ".data");
 }
@@ -38,6 +43,9 @@ function busyMap(): Map<string, number> {
 export function sessionIsBusy(id: string): boolean {
   return (busyMap().get(id) ?? 0) > 0;
 }
+
+export function holdSession(id: string) { occupy(id, 1); }
+export function releaseSession(id: string) { occupy(id, -1); }
 
 function occupy(id: string, delta: number) {
   const map = busyMap();
@@ -68,7 +76,7 @@ function queueFor(file: string): { wait: Promise<void>; release: () => void; gat
 async function save(file: string, circles: Circle[]) {
   if (circles === seed) throw new Error("Refusing to persist the shared seed.");
   const body = JSON.stringify(circles, null, 2);
-  if (Buffer.byteLength(body) > maxStoreBytes()) throw new Error("SOUP session store exceeds the size limit.");
+  if (Buffer.byteLength(body) > maxStoreBytes()) throw new StoreLimitError();
   await mkdir(path.dirname(file), { recursive: true });
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {

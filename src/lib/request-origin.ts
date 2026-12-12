@@ -31,6 +31,7 @@ export function externalOrigin(request: Request): string {
       const url = new URL(request.url);
       const host = forwardedHost || url.host;
       const proto = (forwardedProto || url.protocol.replace(/:$/, "")).toLowerCase();
+      if (proto !== "http" && proto !== "https") return url.origin;
       return new URL(`${proto}://${host}`).origin;
     }
     return new URL(request.url).origin;

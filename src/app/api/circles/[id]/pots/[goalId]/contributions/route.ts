@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { isSameOrigin, readJson, RequestError } from "@/lib/request-origin";
 import { PaymentError } from "@/lib/settlement-server";
-import { withStore } from "@/lib/store";
+import { StoreLimitError, withStore } from "@/lib/store";
 import { withVisitor } from "@/lib/visitor";
 
 export const dynamic = "force-dynamic";
@@ -33,6 +33,7 @@ export function POST(request: Request, { params }: { params: Promise<{ id: strin
       }, true);
       return Response.json(result, { status: 201 });
     } catch (error) {
+      if (error instanceof StoreLimitError) throw error;
       if (error instanceof PaymentError || error instanceof RequestError) return Response.json({ error: error.message }, { status: error.status });
       if (error instanceof SyntaxError) return Response.json({ error: "Invalid JSON." }, { status: 400 });
       console.error("Could not create pot contribution:", error);

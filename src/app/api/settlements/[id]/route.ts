@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { isSameOrigin, readJson, RequestError } from "@/lib/request-origin";
 import { findPayment, PaymentError, prepareSettlement } from "@/lib/settlement-server";
-import { withStore } from "@/lib/store";
+import { StoreLimitError, withStore } from "@/lib/store";
 import { actionPathFor, withVisitor } from "@/lib/visitor";
 import { currentVisitor } from "@/lib/visitor-context";
 
@@ -35,6 +35,7 @@ export function POST(request: Request, { params }: Context) {
       const settlement = await prepareSettlement(id, input);
       return Response.json({ settlement, demoAllowed: Boolean(settlement.payment?.demoOnly), actionPath: actionPathFor(currentVisitor(), id) });
     } catch (error) {
+      if (error instanceof StoreLimitError) throw error;
       if (error instanceof PaymentError || error instanceof RequestError) return Response.json({ error: error.message }, { status: error.status });
       if (error instanceof SyntaxError || error instanceof z.ZodError) return Response.json({ error: "Invalid payment request." }, { status: 400 });
       console.error("Settlement preparation failed.");

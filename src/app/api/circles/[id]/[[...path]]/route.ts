@@ -1,6 +1,6 @@
 import { mutateCircles, MutationError } from "@/lib/circle-mutations";
 import { isSameOrigin, readJson, RequestError } from "@/lib/request-origin";
-import { withStore } from "@/lib/store";
+import { StoreLimitError, withStore } from "@/lib/store";
 import { withVisitor } from "@/lib/visitor";
 
 export const dynamic = "force-dynamic";
@@ -16,6 +16,7 @@ async function mutate(request: Request, context: Context, method: "POST" | "PATC
       const circles = await withStore((items) => mutateCircles(items, method, id, path, input), true);
       return Response.json({ circles }, { status: method === "POST" ? 201 : 200 });
     } catch (error) {
+      if (error instanceof StoreLimitError) throw error;
       if (error instanceof MutationError || error instanceof RequestError) return Response.json({ error: error.message }, { status: error.status });
       if (error instanceof SyntaxError) return Response.json({ error: "Invalid JSON." }, { status: 400 });
       console.error("Circle update failed:", error);

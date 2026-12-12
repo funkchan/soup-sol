@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { access, cp, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import { access, cp, mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
@@ -439,7 +439,7 @@ describe("per-visitor demo stores", { concurrency: false }, () => {
 
       process.env.SOUP_SESSION_MAX_BYTES = "32";
       process.env.SOUP_MAX_SESSIONS = "10";
-      assert.equal((await rename("Too big")).status, 500);
+      assert.equal((await rename("Too big")).status, 413);
 
       delete process.env.SOUP_SESSION_MAX_BYTES;
       delete process.env.SOUP_MAX_SESSIONS;
@@ -470,6 +470,99 @@ describe("per-visitor demo stores", { concurrency: false }, () => {
       delete process.env.SOUP_PUBLIC_ORIGIN;
       delete process.env.SOUP_MAX_SESSIONS;
       delete process.env.SOUP_SESSION_MAX_BYTES;
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("https cookies, embedded IPv6, global bind cap, and expired Blink keys", async () => {
+    await useDataDir();
+    const originalGecko = process.env.COINGECKO_API_KEY;
+    delete process.env.COINGECKO_API_KEY;
+    try {
+      process.env.SOUP_PUBLIC_ORIGIN = "https://soup.selfhosters.me";
+      const created = await patchCircle(call("http://127.0.0.1:3000/api/circles/sunday-table", undefined, {
+        method: "PATCH",
+        headers: { origin: "https://soup.selfhosters.me" },
+        body: JSON.stringify({ name: "Host only", description: "Good food, better company.", emoji: "🍅" }),
+      }), circleContext);
+      assert.equal(created.status, 200);
+      const host = cookieHeader(created);
+      assert.match(host, /^__Host-soup_session=/);
+      const token = decodeURIComponent(host.slice(host.indexOf("=") + 1));
+      const plain = `${SESSION_COOKIE}=${token}`;
+      const ignored = await getCircles(call("http://127.0.0.1:3000/api/circles", plain));
+      assert.equal((await ignored.json() as { circles: { name: string }[] }).circles[0].name, "The Sunday Table");
+      assert.ok(ignored.headers.getSetCookie().some((value) => value.startsWith(`${SESSION_COOKIE}=;`) && value.includes("Max-Age=0")));
+      const accepted = await getCircles(call("http://127.0.0.1:3000/api/circles", `${plain}; ${host}`));
+      assert.equal((await accepted.json() as { circles: { name: string }[] }).circles[0].name, "Host only");
+      delete process.env.SOUP_PUBLIC_ORIGIN;
+
+      assert.equal(normalizeClientIp("64:ff9b::1.2.3.4"), normalizeClientIp("64:ff9b::5.6.7.8"));
+      assert.notEqual(normalizeClientIp("64:ff9b::1.2.3.4"), normalizeClientIp("64:ff9b:1::1.2.3.4"));
+      process.env.SOUP_WRITE_RATE_LIMIT = "1";
+      assert.equal((await rename("Embedded", undefined, { "cf-connecting-ip": "64:ff9b::1.2.3.4" })).status, 200);
+      assert.equal((await rename("Same prefix", undefined, { "cf-connecting-ip": "64:ff9b::9.9.9.9" })).status, 429);
+      assert.equal((await rename("Other prefix", undefined, { "cf-connecting-ip": "64:ff9b:1::1.2.3.4" })).status, 200);
+      delete process.env.SOUP_WRITE_RATE_LIMIT;
+      process.env.SOUP_WRITE_RATE_LIMIT = "1000";
+
+      const originalDir = process.env.SOUP_DATA_DIR;
+      process.env.SOUP_DATA_DIR = path.join(directory, "global-bind");
+      process.env.SOUP_BIND_GLOBAL_LIMIT = "2";
+      process.env.SOUP_BIND_RATE_LIMIT = "100";
+      assert.equal((await rename("Global A", undefined, { "cf-connecting-ip": "203.0.113.21" })).status, 200);
+      assert.equal((await rename("Global B", undefined, { "cf-connecting-ip": "203.0.113.22" })).status, 200);
+      const globalCap = await rename("Global C", undefined, { "cf-connecting-ip": "203.0.113.23" });
+      assert.equal(globalCap.status, 429);
+      assert.equal(globalCap.headers.get("retry-after"), "60");
+      delete process.env.SOUP_BIND_GLOBAL_LIMIT;
+      process.env.SOUP_DATA_DIR = originalDir;
+
+      const owner = await patchCircle(call("http://127.0.0.1:3000/api/circles/sunday-table/splits/groceries", undefined, {
+        method: "PATCH",
+        body: JSON.stringify({ name: "Secret bowl", emoji: "🥕", paidBy: "maya", date: "Jul 21", totalUsd: 86.4, yourShareUsd: 21.6 }),
+      }), splitContext);
+      const context = { params: Promise.resolve({ id: "groceries" }) };
+      const metadata = await getAction(call("http://127.0.0.1:3000/api/actions/settle/groceries", cookieHeader(owner)), context);
+      const href = (await metadata.json()).links.actions[0].href as string;
+      const mac = new URL(`http://127.0.0.1:3000${href}`).searchParams.get("k")!.split(".")[1];
+      assert.equal((await getAction(new Request(`http://127.0.0.1:3000/api/actions/settle/groceries?k=${mac}`), context)).status, 404);
+      const id = sessionId(cookieHeader(owner));
+      await setSessionSeen(id, Date.now() - VISITOR_TTL_MS - 1000);
+      assert.equal((await getAction(new Request(`http://127.0.0.1:3000${href}`), context)).status, 404);
+      assert.equal(JSON.parse(await readFile(sessionStorePath(id), "utf8"))[0].splits[0].name, "Secret bowl");
+      process.env.SOUP_ACTION_RATE_LIMIT = "1";
+      const actionHeaders = { "cf-connecting-ip": "203.0.113.70" };
+      assert.equal((await getAction(new Request("http://127.0.0.1:3000/api/actions/settle/groceries", { headers: actionHeaders }), context)).status, 200);
+      const throttled = await postAction(new Request("http://127.0.0.1:3000/api/actions/settle/groceries", { method: "POST", headers: { ...actionHeaders, "content-type": "application/json" }, body: "{}" }), context);
+      assert.equal(throttled.status, 429);
+      assert.equal(throttled.headers.get("retry-after"), "60");
+
+      const crafted = path.join(directory, "hydrate-both");
+      await mkdir(path.join(crafted, "sessions"), { recursive: true });
+      const ids = ["a", "b", "c", "d"].map((character) => character.repeat(32));
+      const seenAt = Date.now();
+      await writeFile(path.join(crafted, "sessions", "registry.json"), JSON.stringify({ seen: {
+        [ids[0]]: seenAt - VISITOR_TTL_MS - 5000,
+        [ids[1]]: seenAt,
+        [ids[2]]: seenAt,
+        [ids[3]]: seenAt,
+      } }));
+      process.env.SOUP_MAX_SESSIONS = "2";
+      process.env.SOUP_DATA_DIR = crafted;
+      assert.equal((await getCircles(call("http://127.0.0.1:3000/api/circles"))).status, 200);
+      const hydrated = JSON.parse(await readFile(path.join(crafted, "sessions", "registry.json"), "utf8")) as { seen: Record<string, number> };
+      assert.equal(hydrated.seen[ids[0]], undefined);
+      assert.equal(Object.keys(hydrated.seen).length, 2);
+    } finally {
+      if (originalGecko === undefined) delete process.env.COINGECKO_API_KEY;
+      else process.env.COINGECKO_API_KEY = originalGecko;
+      delete process.env.SOUP_PUBLIC_ORIGIN;
+      delete process.env.SOUP_WRITE_RATE_LIMIT;
+      delete process.env.SOUP_BIND_GLOBAL_LIMIT;
+      delete process.env.SOUP_BIND_RATE_LIMIT;
+      delete process.env.SOUP_ACTION_RATE_LIMIT;
+      delete process.env.SOUP_MAX_SESSIONS;
       await rm(directory, { recursive: true, force: true });
     }
   });

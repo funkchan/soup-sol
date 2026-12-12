@@ -19,6 +19,7 @@ test("SOUP_PUBLIC_ORIGIN wins over forwarded host, which is used when it is unse
     const request = (url: string, origin: string, extra: Record<string, string> = {}) => new Request(url, { headers: { origin, ...extra } });
     const forwarded = { "x-forwarded-host": "soup.selfhosters.me", "x-forwarded-proto": "https" };
     assert.equal(externalOrigin(new Request("http://10.0.0.8:3000/api/circles", { headers: { "x-forwarded-proto": "https" } })), "https://10.0.0.8:3000");
+    assert.equal(externalOrigin(new Request("http://10.0.0.8/api/circles", { headers: { "x-forwarded-proto": "javascript" } })), "http://10.0.0.8");
     assert.equal(isSameOrigin(new Request("http://10.0.0.8:3000/api/circles", { headers: { origin: "https://10.0.0.8:3000", "x-forwarded-proto": "https" } })), true);
     assert.equal(externalOrigin(request("http://10.0.0.8/api/circles", "https://soup.selfhosters.me", forwarded)), "https://soup.selfhosters.me");
     assert.equal(isSameOrigin(request("http://10.0.0.8/api/circles", "https://soup.selfhosters.me", forwarded)), true);

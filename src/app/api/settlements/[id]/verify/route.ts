@@ -1,7 +1,7 @@
 import { PublicKey } from "@solana/web3.js";
 import { isSameOrigin, readJson, RequestError } from "@/lib/request-origin";
 import { findPayment, PaymentError, rpcConnection } from "@/lib/settlement-server";
-import { withStore } from "@/lib/store";
+import { StoreLimitError, withStore } from "@/lib/store";
 import { withVisitor } from "@/lib/visitor";
 import { matchesPayment } from "@/lib/verify-settlement";
 
@@ -67,8 +67,9 @@ export function POST(request: Request, { params }: { params: Promise<{ id: strin
         return current;
       }, true);
       return Response.json({ status: updated.payment?.status, settlement: updated });
-    } catch (error) {
-      if (error instanceof PaymentError || error instanceof RequestError) return Response.json({ error: error.message }, { status: error.status });
+  } catch (error) {
+    if (error instanceof StoreLimitError) throw error;
+    if (error instanceof PaymentError || error instanceof RequestError) return Response.json({ error: error.message }, { status: error.status });
       if (error instanceof SyntaxError) return Response.json({ error: "Invalid JSON." }, { status: 400 });
       console.error("Settlement verification failed.");
       return Response.json({ error: "Verification is unavailable. Please try again." }, { status: 502 });
