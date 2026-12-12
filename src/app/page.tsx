@@ -14,6 +14,7 @@ import { circles as sampleCircles, demoWallets, legacyDemoWallets, type Circle, 
 import { CircleEditor } from "./circle-editor";
 
 const money = (amount: number) => `$${amount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const compactMoney = (amount: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", notation: "compact", maximumFractionDigits: 2 }).format(amount);
 const geckoLink = <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">Data powered by CoinGecko API</a>;
 const isValidWallet = (wallet: string) => {
   try { const key = new PublicKey(wallet); return key.toBase58() === wallet && PublicKey.isOnCurve(key.toBytes()); } catch { return false; }
@@ -27,7 +28,7 @@ function Guard({ quote, loading }: { quote: FxQuote | null; loading: boolean }) 
   return <div className={`guard-box guard-${state.toLowerCase()}`}>
     <Icon size={20} aria-hidden="true" /><div className="guard-content">
       <div className="guard-heading"><strong>Liquidity Guard</strong><span className="guard-pill">{loading ? "CHECKING" : state}</span></div>
-      <div className="gauge-label"><span>Pool depth</span><strong>{depth == null ? "Unavailable" : money(depth)}</strong></div>
+      <div className="gauge-label"><span>Pool depth</span><strong>{depth == null ? "Unavailable" : compactMoney(depth)}</strong></div>
       <div className="gauge depth-gauge"><i style={{ width: `${Math.min(100, (depth ?? 0) / 250000 * 100)}%` }} /></div><div className="gauge-label"><span>$50k</span><span>$250k</span></div>
       <div className="gauge-label"><span>24h change</span><strong>{swing == null ? "Unavailable" : `${swing.toFixed(2)}%`}</strong></div>
       <div className="gauge swing-gauge"><i style={{ width: `${Math.min(100, Math.abs(swing ?? 0) / 15 * 100)}%` }} /></div><div className="gauge-label"><span>0%</span><span>±15%</span></div>
@@ -69,10 +70,10 @@ function PitchIn({ circle, goal, onClose, onCreated }: { circle: Circle; goal: G
     <div className="modal-head"><h2 id="pitch-title">Pitch in: {goal.name}</h2><button className="icon-button" onClick={onClose} aria-label="Close">×</button></div>
     <p>Choose who will hold the contribution for your circle.</p>
     <form onSubmit={(event) => void submit(event)}>
-      <label className="editor-label">Custodian<select value={custodian} onChange={(event) => setCustodian(event.target.value)}>{circle.members.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label>
-      <label className="editor-label">Contribution (USD)<input type="number" min="0.01" step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} required /></label>
+      <div className="editor-label"><label htmlFor="pitch-custodian">Custodian</label><select id="pitch-custodian" value={custodian} onChange={(event) => setCustodian(event.target.value)}>{circle.members.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select></div>
+      <div className="editor-label"><label htmlFor="pitch-amount">Contribution (USD)</label><input id="pitch-amount" type="number" min="0.01" step="0.01" placeholder="25.00" value={amount} onChange={(event) => setAmount(event.target.value)} required /></div>
       {error && <p className="error-text" role="alert">{error}</p>}
-      <div className="editor-actions"><button className="settle-button" disabled={busy}>Continue to settlement</button></div>
+      <div className="editor-actions"><button className="settle-button primary-button" disabled={busy}>Continue to settlement</button></div>
     </form>
   </dialog>;
 }
@@ -218,7 +219,7 @@ function SettlementModal({ circle, split, settlement, onClose, onUpdated, onMana
         </div>
         <Guard quote={quote} loading={loading} />
         <label className="shield-note"><LockKeyhole size={15} /><input type="checkbox" checked={autoShield} onChange={(event) => setAutoShield(event.target.checked)} /><span><strong>USDC auto-shield</strong> · Use USDC if the selected token is blocked. No swap is performed.</span></label>
-        <button className="settle-button" disabled={!validWallet || busy || loading || !quote || (shielded ? !shieldQuote || !["SAFE", "CAUTION"].includes(shieldQuote.guard) : !simulatedQuote && !["SAFE", "CAUTION"].includes(quote.guard))} onClick={() => void prepare()}>{shielded ? "Shield to USDC & create request" : "Create payment request"}</button>
+        <button className="settle-button primary-button" disabled={!validWallet || busy || loading || !quote || (shielded ? !shieldQuote || !["SAFE", "CAUTION"].includes(shieldQuote.guard) : !simulatedQuote && !["SAFE", "CAUTION"].includes(quote.guard))} onClick={() => void prepare()}>{shielded ? "Shield to USDC & create request" : "Create payment request"}</button>
         </>}
         {payment && <>
         <div className="diner-check">
@@ -312,7 +313,7 @@ export default function Home() {
         </header>
         <div className="content">
           {storeError && <p className="error-text" role="alert">{storeError} Showing sample data instead.</p>}
-          <div className="mobile-brand"><CookingPot size={20} /> soup.</div>
+          <div className="mobile-brand"><img className="brand-icon" src="/icon.svg" width="33" height="33" alt="" /> soup.</div>
           <div className="welcome-row">
             <div><div className="overline"><Sparkles size={14} /> YOUR SHARED SPACE</div><h1>Good things are<br /><em>better shared.</em></h1><p className="intro">A little place for shared dreams.</p></div>
             <div className="welcome-art" aria-hidden="true"><span className="art-sparkle one">✳</span><span className="art-sparkle two">✴</span><div className="steam">⌇ &nbsp;⌇ &nbsp;⌇</div><div className="pot"><span>♥</span></div><div className="pot-shadow" /></div>
@@ -331,11 +332,11 @@ export default function Home() {
 
           <section className="section pots-section">
             <div className="section-heading"><div><div className="section-kicker"><span>01</span> DREAMING UP SOMETHING GOOD</div><h2>Communal pots <span>✳</span></h2><p>Big dreams start with a little from everyone.</p></div><span className="section-count">{circle.goals.length} ACTIVE POTS</span></div>
-            <div className="goals-grid" tabIndex={0} aria-label="Communal pots">
+            <div className="goals-grid" role="region" tabIndex={0} aria-label="Communal pots">
               {circle.goals.map((goal) => {
                 const progress = Math.min(100, Math.round(goal.savedUsd / goal.targetUsd * 100));
                 return <article className="goal-card" key={goal.id}>
-                  <div className={`goal-art ${goal.color}`}><span className="goal-doodle doodle-one">✳</span><span className="goal-emoji">{goal.emoji}</span><span className="goal-doodle doodle-two">✦</span><span className="goal-tag">THE GOOD STUFF</span></div>
+                  <div className={`goal-art ${goal.color}`}><span className="goal-emoji">{goal.emoji}</span><span className="goal-doodle doodle-two" aria-hidden="true">✦</span><span className="goal-tag">THE GOOD STUFF</span></div>
                   <div className="goal-body"><h3>{goal.name}</h3><p>{goal.description}</p><div className="progress-label"><strong>{money(goal.savedUsd)}</strong><span>of {money(goal.targetUsd)}</span></div>{Boolean(goal.demoSavedUsd) && <p>Includes {money(goal.demoSavedUsd ?? 0)} simulated</p>}<div className="progress-track"><div style={{ width: `${progress}%` }} /></div><div className="goal-meta"><Avatars circle={circle} ids={goal.contributors} small /><span>{progress}% there <span>·</span> {goal.due}</span></div><button className="settle-button pitch-button" onClick={() => setPitchGoal(goal)}>Pitch in</button></div>
                 </article>;
               })}
@@ -348,7 +349,7 @@ export default function Home() {
               {circle.splits.map((split) => {
                 const payer = circle.members.find((member) => member.id === split.paidBy);
                 const payment = circle.settlements.find((entry) => entry.splitId === split.id)?.payment;
-                return <div className="ledger-row" key={split.id}><div className="split-emoji">{split.emoji}</div><div className="split-name"><strong>{split.name}</strong><span>{payer?.name} paid · {split.date}</span></div><div className="split-total"><strong>{money(split.totalUsd)}</strong><span>total</span></div><div className="split-share"><strong>{money(split.yourShareUsd)}</strong><span>your share</span></div>{split.status === "unsettled" ? <button className="settle-button" onClick={() => setActiveSplit(split)}>{payment ? "Pending · View check" : <>Settle up <ArrowRight size={15} /></>}</button> : payment ? <button className="settle-button" onClick={() => setActiveSplit(split)}>{payment.status === "DEMO" ? "Demo receipt" : "Receipt"}</button> : <span className="settled"><Check size={14} /> Settled</span>}</div>;
+                return <div className="ledger-row" key={split.id}><div className="split-emoji">{split.emoji}</div><div className="split-name"><strong>{split.name}</strong><span>{payer?.name} paid · {split.date}</span></div><div className="split-total"><strong>{money(split.totalUsd)}</strong><span>total</span></div><div className="split-share"><strong>{money(split.yourShareUsd)}</strong><span>your share</span></div><div className="ledger-action">{split.status === "unsettled" ? <button className="settle-button" onClick={() => setActiveSplit(split)}>{payment ? "Pending · View check" : <>Settle up <ArrowRight size={15} /></>}</button> : payment ? <button className="settle-button" onClick={() => setActiveSplit(split)}>{payment.status === "DEMO" ? "Demo receipt" : "Receipt"}</button> : <span className="settled"><Check size={14} /> Settled</span>}</div></div>;
               })}
             </div>
           </section>

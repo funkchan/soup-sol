@@ -1,7 +1,16 @@
 export function isSameOrigin(request: Request): boolean {
   const origin = request.headers.get("origin");
   const expected = process.env.SOUP_PUBLIC_ORIGIN ?? new URL(request.url).origin;
-  try { return origin !== null && origin === new URL(expected).origin; } catch { return false; }
+  if (!origin) return false;
+  try {
+    const target = new URL(expected);
+    if (origin === target.origin) return true;
+    if (process.env.NODE_ENV === "production") return false;
+    const source = new URL(origin);
+    const loopback = (hostname: string) => hostname === "localhost" || hostname === "127.0.0.1";
+    return origin === source.origin && source.protocol === "http:" && target.protocol === "http:" &&
+      source.port === target.port && loopback(source.hostname) && loopback(target.hostname);
+  } catch { return false; }
 }
 
 export class RequestError extends Error {
