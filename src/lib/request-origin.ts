@@ -1,9 +1,50 @@
+function headerValue(request: Request, name: string): string | undefined {
+  const value = request.headers.get(name)?.split(",")[0]?.trim();
+  return value || undefined;
+}
+
+function warnMissingPublicOrigin() {
+  const g = globalThis as typeof globalThis & { __soupOriginWarned?: boolean };
+  if (g.__soupOriginWarned || process.env.NODE_ENV !== "production" || process.env.SOUP_PUBLIC_ORIGIN?.trim()) return;
+  g.__soupOriginWarned = true;
+  console.warn("SOUP_PUBLIC_ORIGIN is unset in production. Set it to the public https origin so cookies and same-origin checks match the browser.");
+}
+
+export function requestIsHttps(request: Request): boolean {
+  const configured = process.env.SOUP_PUBLIC_ORIGIN?.trim().toLowerCase();
+  if (configured?.startsWith("https://")) return true;
+  const forwarded = headerValue(request, "x-forwarded-proto")?.toLowerCase();
+  if (forwarded === "https") return true;
+  if (forwarded === "http") return false;
+  if (configured?.startsWith("http://")) return false;
+  try { return new URL(request.url).protocol === "https:"; } catch { return false; }
+}
+
+export function externalOrigin(request: Request): string {
+  warnMissingPublicOrigin();
+  try {
+    const configured = process.env.SOUP_PUBLIC_ORIGIN?.trim();
+    if (configured) return new URL(configured).origin;
+    const forwardedHost = headerValue(request, "x-forwarded-host");
+    const forwardedProto = headerValue(request, "x-forwarded-proto");
+    if (forwardedHost || forwardedProto) {
+      const url = new URL(request.url);
+      const host = forwardedHost || url.host;
+      const proto = (forwardedProto || url.protocol.replace(/:$/, "")).toLowerCase();
+      if (proto !== "http" && proto !== "https") return url.origin;
+      return new URL(`${proto}://${host}`).origin;
+    }
+    return new URL(request.url).origin;
+  } catch {
+    return new URL(request.url).origin;
+  }
+}
+
 export function isSameOrigin(request: Request): boolean {
   const origin = request.headers.get("origin");
-  const expected = process.env.SOUP_PUBLIC_ORIGIN ?? new URL(request.url).origin;
   if (!origin) return false;
   try {
-    const target = new URL(expected);
+    const target = new URL(externalOrigin(request));
     if (origin === target.origin) return true;
     if (process.env.NODE_ENV === "production") return false;
     const source = new URL(origin);

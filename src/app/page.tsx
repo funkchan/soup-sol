@@ -92,6 +92,7 @@ function SettlementModal({ circle, split, settlement, onClose, onUpdated, onMana
   const [notice, setNotice] = useState("");
   const [shieldQuote, setShieldQuote] = useState<FxQuote | null>(null);
   const [simulatedQuote, setSimulatedQuote] = useState(false);
+  const [actionPath, setActionPath] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
   const payer = circle.members.find((member) => member.id === split.paidBy);
   const validWallet = isValidWallet(stored.recipient);
@@ -103,12 +104,14 @@ function SettlementModal({ circle, split, settlement, onClose, onUpdated, onMana
   }, []);
 
   useEffect(() => {
+    setActionPath("");
     const controller = new AbortController();
     fetch(`/api/settlements/${encodeURIComponent(settlement.id)}`, { signal: controller.signal }).then(async (response) => {
-      const data = await response.json() as { settlement?: Settlement; demoAllowed?: boolean; error?: string };
+      const data = await response.json() as { settlement?: Settlement; demoAllowed?: boolean; error?: string; actionPath?: string };
       if (!response.ok || !data.settlement) throw new Error(data.error ?? "Could not load settlement.");
       setStored(data.settlement);
       setDemoAllowed(Boolean(data.demoAllowed));
+      if (data.actionPath) setActionPath(data.actionPath);
     }).catch((err: unknown) => { if (!controller.signal.aborted) setError(err instanceof Error ? err.message : "Could not load settlement."); });
     return () => controller.abort();
   }, [settlement.id]);
@@ -158,7 +161,7 @@ function SettlementModal({ circle, split, settlement, onClose, onUpdated, onMana
   const amount = quote && decimals !== undefined ? (settlement.amountUsd / quote.usd).toFixed(decimals).replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "") : null;
   const payment = stored.payment;
   const payUrl = payment?.status === "PENDING" && !payment.demoOnly ? createSolanaPayUrl(stored) : null;
-  const actionUrl = origin ? `${origin}/api/actions/settle/${encodeURIComponent(settlement.id)}` : "";
+  const actionUrl = origin && actionPath ? new URL(actionPath, origin).toString() : "";
   const blinkUrl = actionUrl ? `https://dial.to/?action=${encodeURIComponent(`solana-action:${actionUrl}`)}` : "";
   const shielded = quote?.guard === "BLOCKED" && autoShield;
   const shieldAmount = shieldQuote ? (settlement.amountUsd / shieldQuote.usd).toFixed(tokens.USDC.decimals).replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "") : null;
@@ -170,9 +173,10 @@ function SettlementModal({ circle, split, settlement, onClose, onUpdated, onMana
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(symbol === "CUSTOM" ? { mint: mint.trim(), autoShield } : { token: symbol, autoShield }),
       });
-      const data = await response.json() as { settlement?: Settlement; demoAllowed?: boolean; error?: string };
+      const data = await response.json() as { settlement?: Settlement; demoAllowed?: boolean; error?: string; actionPath?: string };
       if (!response.ok || !data.settlement) throw new Error(data.error ?? "Could not prepare payment.");
       setStored(data.settlement); setDemoAllowed(Boolean(data.demoAllowed));
+      if (data.actionPath) setActionPath(data.actionPath);
       await onUpdated();
     } catch (err) { setError(err instanceof Error ? err.message : "Could not prepare payment."); }
     finally { setBusy(false); }
@@ -261,14 +265,16 @@ export default function Home() {
   const [editMember, setEditMember] = useState<string>();
   const [pitchGoal, setPitchGoal] = useState<Goal | null>(null);
   const circle = circles.find((item) => item.id === circleId) ?? circles[0];
+  const acceptServerLoad = useRef(true);
   useEffect(() => {
     const controller = new AbortController();
     async function loadCircles() {
       try {
-        const response = await fetch("/api/circles", { signal: controller.signal });
+        const response = await fetch("/api/circles", { signal: controller.signal, cache: "no-store" });
         if (!response.ok) throw new Error("Could not load saved circles.");
         const data = await response.json() as { circles: Circle[] };
         if (!data.circles.length) throw new Error("The saved store has no circles.");
+        if (!acceptServerLoad.current) return;
         setCircles(data.circles);
         setCircleId((current) => data.circles.some((item) => item.id === current) ? current : data.circles[0].id);
       } catch (error) {
@@ -282,7 +288,8 @@ export default function Home() {
   const saved = circle.goals.reduce((sum, goal) => sum + goal.savedUsd, 0);
   const activeSettlement = activeSplit ? circle.settlements.find((settlement) => settlement.splitId === activeSplit.id) : undefined;
   async function refreshCircles() {
-    const response = await fetch("/api/circles");
+    acceptServerLoad.current = false;
+    const response = await fetch("/api/circles", { cache: "no-store" });
     if (!response.ok) throw new Error("Could not refresh circles.");
     const data = await response.json() as { circles: Circle[] };
     setCircles(data.circles);
@@ -358,8 +365,8 @@ export default function Home() {
         </div>
       </main>
       {activeSplit && activeSettlement && <SettlementModal circle={circle} split={activeSplit} settlement={activeSettlement} onClose={() => setActiveSplit(null)} onUpdated={refreshCircles} onManageMember={(id) => { setActiveSplit(null); setEditMember(id); setEditing(true); }} />}
-      {editing && <CircleEditor circle={circle} memberId={editMember} onClose={() => { setEditing(false); setEditMember(undefined); }} onChange={(items) => { setCircles(items); if (!items.some((item) => item.id === circleId)) { setCircleId(items[0].id); setEditing(false); } }} />}
-      {pitchGoal && <PitchIn circle={circle} goal={pitchGoal} onClose={() => setPitchGoal(null)} onCreated={(items, id) => { setCircles(items); setPitchGoal(null); setActiveSplit(items.find((entry) => entry.id === circleId)?.splits.find((entry) => entry.id === id) ?? null); }} />}
+      {editing && <CircleEditor circle={circle} memberId={editMember} onClose={() => { setEditing(false); setEditMember(undefined); }} onChange={(items) => { acceptServerLoad.current = false; setCircles(items); if (!items.some((item) => item.id === circleId)) { setCircleId(items[0].id); setEditing(false); } }} />}
+      {pitchGoal && <PitchIn circle={circle} goal={pitchGoal} onClose={() => setPitchGoal(null)} onCreated={(items, id) => { acceptServerLoad.current = false; setCircles(items); setPitchGoal(null); setActiveSplit(items.find((entry) => entry.id === circleId)?.splits.find((entry) => entry.id === id) ?? null); }} />}
     </div>
   );
 }
