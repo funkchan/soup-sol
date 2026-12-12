@@ -1,9 +1,35 @@
+function headerValue(request: Request, name: string): string | undefined {
+  const value = request.headers.get(name)?.split(",")[0]?.trim();
+  return value || undefined;
+}
+
+export function requestIsHttps(request: Request): boolean {
+  const forwarded = headerValue(request, "x-forwarded-proto")?.toLowerCase();
+  if (forwarded === "https") return true;
+  if (forwarded === "http") return false;
+  try { return new URL(request.url).protocol === "https:"; } catch { return false; }
+}
+
+export function externalOrigin(request: Request): string {
+  try {
+    const configured = process.env.SOUP_PUBLIC_ORIGIN?.trim();
+    if (configured) return new URL(configured).origin;
+    const forwardedHost = headerValue(request, "x-forwarded-host");
+    if (forwardedHost) {
+      const proto = headerValue(request, "x-forwarded-proto") || "https";
+      return new URL(`${proto}://${forwardedHost}`).origin;
+    }
+    return new URL(request.url).origin;
+  } catch {
+    return new URL(request.url).origin;
+  }
+}
+
 export function isSameOrigin(request: Request): boolean {
   const origin = request.headers.get("origin");
-  const expected = process.env.SOUP_PUBLIC_ORIGIN ?? new URL(request.url).origin;
   if (!origin) return false;
   try {
-    const target = new URL(expected);
+    const target = new URL(externalOrigin(request));
     if (origin === target.origin) return true;
     if (process.env.NODE_ENV === "production") return false;
     const source = new URL(origin);
