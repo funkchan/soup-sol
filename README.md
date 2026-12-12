@@ -35,9 +35,11 @@ docker run -p 127.0.0.1:3000:3000 --init --restart unless-stopped --env-file .en
 
 Set `SOUP_SESSION_SECRET` in `.env.local` to a secret of at least 32 characters, and set `SOUP_PUBLIC_ORIGIN=https://soup.selfhosters.me` for this deployment. `SOUP_TRUSTED_IP_HEADER` defaults to `cf-connecting-ip`; change it only to a header supplied by your trusted proxy.
 
+Docker's `--env-file` does not strip quotes or an `export` prefix; use unquoted `KEY=value` lines. Set `SOUP_DATA_DIR=/data` in the env file, or omit it, so it does not override the container default with an empty value.
+
 Never expose port 3000 publicly: the app trusts `cf-connecting-ip` behind Cloudflare Tunnel, and direct access would allow clients to spoof rate-limit addresses. Only expose the app through a trusted proxy that overwrites this header.
 
-The per-visitor store keeps up to 200 sessions, expiring after 24 hours of inactivity. It uses `/tmp/soup-data` in the container by default; mount a writable volume there to persist it across container replacement. The prototype's security limitations below still apply.
+The per-visitor store keeps up to 200 sessions, expiring after 24 hours of inactivity. It uses `/data` in the container by default; mount a named volume or host directory there to persist it across container replacement. Host bind mounts and Kubernetes volumes must be writable by `USER node` (UID/GID 1000): use `chown 1000:1000` on the mounted directory, or `fsGroup: 1000` in Kubernetes, to avoid `EACCES`. The prototype's security limitations below still apply.
 
 ## What's here
 
