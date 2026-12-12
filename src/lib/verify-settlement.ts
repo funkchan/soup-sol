@@ -1,4 +1,5 @@
-import { PublicKey, type ParsedTransactionWithMeta } from "@solana/web3.js";
+import "server-only";
+import { PublicKey, type ParsedTransactionWithMeta, type VersionedTransactionResponse } from "@solana/web3.js";
 import type { Settlement } from "./schema";
 import { amountInBaseUnits } from "./solana-pay";
 import { associatedAddress } from "./settlement-server";
@@ -12,17 +13,23 @@ const transferInfo = z.object({
   tokenAmount: z.object({ amount: z.string().regex(/^\d+$/) }).optional(),
 });
 
-export function matchesPayment(transaction: ParsedTransactionWithMeta, settlement: Settlement): boolean {
+export function matchesPayment(transaction: ParsedTransactionWithMeta, settlement: Settlement, raw: VersionedTransactionResponse, knownReferences: string[]): boolean {
   const payment = settlement.payment;
   const meta = transaction.meta;
   if (!payment || !meta || meta.err) return false;
   const keys = transaction.transaction.message.accountKeys.map((key) => key.pubkey.toBase58());
   if (!keys.includes(payment.reference)) return false;
   const amount = amountInBaseUnits(payment.amount, payment.decimals);
-  const instructions = [...transaction.transaction.message.instructions, ...(meta.innerInstructions ?? []).flatMap((inner) => inner.instructions)];
+  const message = raw.transaction.message;
+  const rawKeys = message.version === "legacy" ? message.getAccountKeys() : message.getAccountKeys({ accountKeysFromLookups: raw.meta?.loadedAddresses });
+  const rawAddresses = Array.from({ length: rawKeys.length }, (_, index) => rawKeys.get(index)?.toBase58());
+  if (new Set(knownReferences.filter((reference) => rawAddresses.includes(reference))).size !== 1 || !rawAddresses.includes(payment.reference)) return false;
+  const instructions = transaction.transaction.message.instructions;
   function hasTransfer(destination: string, program: string): boolean {
-    return instructions.some((instruction) => {
+    return instructions.some((instruction, index) => {
       if (!("parsed" in instruction) || instruction.program !== program) return false;
+      const compiled = message.compiledInstructions[index];
+      if (!compiled || !compiled.accountKeyIndexes.some((keyIndex) => rawAddresses[keyIndex] === payment!.reference)) return false;
       const parsed = z.object({ type: z.enum(["transfer", "transferChecked"]), info: transferInfo }).safeParse(instruction.parsed);
       if (!parsed.success || parsed.data.info.destination !== destination) return false;
       const info = parsed.data.info;

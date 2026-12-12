@@ -5,6 +5,7 @@ import { withStore } from "@/lib/store";
 import { getQuoteResponse } from "@/lib/fx-server";
 import { tokens, type TokenSymbol } from "@/lib/coingecko";
 import { actionHeaders } from "@/lib/action-headers";
+import { readJson, RequestError } from "@/lib/request-origin";
 
 type Context = { params: Promise<{ id: string }> };
 const headers = { ...actionHeaders, "Cache-Control": "no-store" };
@@ -21,8 +22,9 @@ export async function GET(request: Request, { params }: Context) {
       return { settlement, title: circle.splits.find((split) => split.id === settlement.splitId)?.name ?? settlement.splitId };
     });
     const payment = settlement.payment;
-    const origin = new URL(request.url).origin;
-    const label = payment ? `Pay ${payment.amount} ${payment.symbol}` : "Prepare payment in SOUP";
+    const origin = process.env.SOUP_PUBLIC_ORIGIN ?? new URL(request.url).origin;
+    const safeSymbol = payment?.symbol.replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 16) || "token";
+    const label = payment ? `Pay ${payment.amount} ${safeSymbol}` : "Prepare payment in SOUP";
     const symbol = !payment || payment.mint === null ? (payment ? "SOL" : "USDC") : (Object.keys(tokens) as TokenSymbol[]).find((key) => key !== "SOL" && tokens[key].mint === payment.mint);
     const search = symbol ? new URLSearchParams({ token: symbol }) : new URLSearchParams({ mint: payment!.mint! });
     const current = await getQuoteResponse(search);
@@ -39,29 +41,28 @@ export async function GET(request: Request, { params }: Context) {
     } satisfies ActionGetResponse;
     return Response.json(metadata, { headers });
   } catch (error) {
-    if (error instanceof PaymentError) return Response.json({ error: error.message }, { status: error.status, headers });
+    if (error instanceof PaymentError) return Response.json({ message: error.message }, { status: error.status, headers });
     console.error("Blink metadata failed.");
-    return Response.json({ error: "Could not load action." }, { status: 500, headers });
+    return Response.json({ message: "Could not load action." }, { status: 500, headers });
   }
 }
 
 export async function POST(request: Request, { params }: Context) {
   try {
-    const body: unknown = await request.json();
-    if (!body || typeof body !== "object" || !("account" in body) || typeof body.account !== "string") return Response.json({ error: "A valid account is required." }, { status: 400, headers });
+    const body = await readJson(request, false);
+    if (!body || typeof body !== "object" || !("account" in body) || typeof body.account !== "string") return Response.json({ message: "A valid account is required." }, { status: 400, headers });
     let payer: PublicKey;
-    try { payer = new PublicKey(body.account); } catch { return Response.json({ error: "A valid account is required." }, { status: 400, headers }); }
-    if (!PublicKey.isOnCurve(payer.toBytes())) return Response.json({ error: "Account must be a signing wallet." }, { status: 400, headers });
+    try { payer = new PublicKey(body.account); } catch { return Response.json({ message: "A valid account is required." }, { status: 400, headers }); }
+    if (!PublicKey.isOnCurve(payer.toBytes())) return Response.json({ message: "Account must be a signing wallet." }, { status: 400, headers });
     const { id } = await params;
     const settlement = await withStore((circles) => findPayment(circles, id).settlement);
     if (!settlement.payment || settlement.payment.status !== "PENDING" || settlement.payment.demoOnly) throw new PaymentError("Prepare a live pending payment in SOUP first.", 409);
     const { blockhash } = await rpcConnection().getLatestBlockhash("confirmed");
     const transaction = buildTransfer(settlement, payer, blockhash);
-    return Response.json({ transaction: transaction.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64"), message: "Review and sign this SOUP settlement." }, { headers });
+    return Response.json({ type: "transaction", transaction: transaction.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64"), message: "Review and sign this SOUP settlement." }, { headers });
   } catch (error) {
-    if (error instanceof PaymentError) return Response.json({ error: error.message }, { status: error.status, headers });
-    if (error instanceof SyntaxError) return Response.json({ error: "Invalid JSON." }, { status: 400, headers });
+    if (error instanceof PaymentError || error instanceof RequestError) return Response.json({ message: error.message }, { status: error.status, headers });
     console.error("Blink transaction failed.");
-    return Response.json({ error: "Could not create transaction. Please try again." }, { status: 502, headers });
+    return Response.json({ message: "Could not create transaction. Please try again." }, { status: 502, headers });
   }
 }

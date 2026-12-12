@@ -1,10 +1,12 @@
+import "server-only";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { ZodError } from "zod";
 import { circles as seed, type Circle } from "./schema";
 import { storeSchema } from "./store-schema";
 
-const directory = path.join(process.cwd(), ".data");
+const directory = process.env.SOUP_DATA_DIR ? path.resolve(process.env.SOUP_DATA_DIR) : path.join(process.cwd(), ".data");
 const filename = path.join(directory, "soup-store.json");
 const shared = globalThis as typeof globalThis & { __soupStoreQueue?: Promise<void> };
 
@@ -13,7 +15,13 @@ async function load(): Promise<Circle[]> {
     const data: unknown = JSON.parse(await readFile(filename, "utf8"));
     return storeSchema.parse(data);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    if (error instanceof SyntaxError || error instanceof ZodError) {
+      const backup = `${filename}.${randomUUID()}.bak`;
+      await rename(filename, backup);
+      console.error("Corrupt SOUP store quarantined; seeded a new store.");
+    } else if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw error;
+    }
     await save(seed);
     return structuredClone(seed);
   }

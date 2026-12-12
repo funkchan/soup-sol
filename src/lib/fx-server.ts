@@ -1,3 +1,4 @@
+import "server-only";
 import { assessLiquidity, poolsResponseSchema, priceResponseSchema, tokens, tokenSymbolSchema, type CoinGeckoPlan } from "@/lib/coingecko";
 import { PublicKey } from "@solana/web3.js";
 import { z } from "zod";
@@ -57,8 +58,8 @@ export async function getQuoteResponse(search: URLSearchParams) {
       const change24h = rawChange == null || rawChange.trim() === "" || !Number.isFinite(Number(rawChange)) ? null : Number(rawChange);
       const liquidity = assessLiquidity(pools.data.map((pool) => pool.attributes.reserve_in_usd), change24h);
       return Response.json({ symbol: tokenData.data.attributes.symbol, decimals: tokenData.data.attributes.decimals, usd: price, change24h, ...liquidity, updatedAt: new Date().toISOString() }, { headers: { "Cache-Control": "no-store" } });
-    } catch (error) {
-      console.error("Custom mint quote failed:", error);
+    } catch {
+      console.error("Custom mint quote failed.");
       return Response.json({ error: "Live quote unavailable for this mint." }, { status: 502 });
     }
   }
@@ -93,8 +94,8 @@ export async function getQuoteResponse(search: URLSearchParams) {
     }
 
     return Response.json({ symbol, usd: price, change24h, ...liquidity, updatedAt: new Date().toISOString() }, { headers: { "Cache-Control": "no-store" } });
-  } catch (error) {
-    console.error("FX quote failed:", error);
+  } catch {
+    console.error("FX quote failed.");
     return Response.json({ error: "Live quote unavailable. Please try again later." }, { status: 502 });
   }
 }

@@ -4,14 +4,14 @@ import { z } from "zod";
 import type { Circle, Goal, Member, Split } from "./schema";
 import { goal, member, split } from "./store-schema";
 
-const circleFields = z.object({ name: z.string().trim().min(1), description: z.string(), emoji: z.string().min(1) });
+const circleFields = z.object({ name: z.string().trim().min(1).max(100), description: z.string().max(500), emoji: z.string().min(1).max(32) });
 const memberFields = member.omit({ id: true }).extend({
-  wallet: z.string().refine((value) => {
+  wallet: z.string().max(44).refine((value) => {
     try { return new PublicKey(value).toBase58() === value; } catch { return false; }
   }, "Enter a valid Solana wallet address."),
 });
-const goalFields = goal.omit({ id: true, demoSavedUsd: true });
-const splitFields = split.omit({ id: true });
+const goalFields = goal.omit({ id: true, demoSavedUsd: true, savedUsd: true });
+const splitFields = split.omit({ id: true, status: true });
 
 export class MutationError extends Error {
   constructor(message: string, readonly status = 400) { super(message); }
@@ -39,6 +39,7 @@ function syncSettlement(circle: Circle, item: Split) {
 export function mutateCircles(circles: Circle[], method: "POST" | "PATCH" | "DELETE", id: string | undefined, parts: string[], input: unknown): Circle[] {
   if (!id) {
     if (method !== "POST" || parts.length) throw new MutationError("Invalid operation.");
+    if (circles.length >= 50) throw new MutationError("Circle limit reached.");
     const data = parse(circleFields.extend({ member: memberFields }), input);
     circles.push({ id: randomUUID(), name: data.name, description: data.description, emoji: data.emoji, members: [{ id: randomUUID(), ...data.member }], goals: [], splits: [], settlements: [] });
     return circles;
@@ -57,6 +58,8 @@ export function mutateCircles(circles: Circle[], method: "POST" | "PATCH" | "DEL
   }
   if (parts.length > 2 || !["members", "goals", "splits"].includes(collection)) throw new MutationError("Unknown resource.", 404);
   if ((method === "POST") !== !itemId) throw new MutationError("Invalid operation.");
+  if (method === "POST" && circle[collection as "members" | "goals" | "splits"].length >= 100) throw new MutationError("Resource limit reached.");
+  if (method === "POST" && collection === "splits" && circle.settlements.length >= 500) throw new MutationError("Settlement limit reached.");
 
   if (collection === "members") {
     const current = circle.members.find((entry) => entry.id === itemId);
@@ -83,7 +86,7 @@ export function mutateCircles(circles: Circle[], method: "POST" | "PATCH" | "DEL
       const data = parse(goalFields, input);
       if (data.contributors.some((contributor) => !circle.members.some((entry) => entry.id === contributor))) throw new MutationError("Contributors must belong to this circle.");
       if (current) Object.assign(current, data);
-      else circle.goals.push({ id: randomUUID(), ...data } satisfies Goal);
+      else circle.goals.push({ id: randomUUID(), savedUsd: 0, ...data } satisfies Goal);
     }
   } else {
     const current = circle.splits.find((entry) => entry.id === itemId);
@@ -94,7 +97,7 @@ export function mutateCircles(circles: Circle[], method: "POST" | "PATCH" | "DEL
       circle.settlements = circle.settlements.filter((entry) => entry.splitId !== current.id);
     } else {
       const data = parse(splitFields, input);
-      const updated = { id: current?.id ?? randomUUID(), ...data } satisfies Split;
+      const updated = { id: current?.id ?? randomUUID(), status: current?.status ?? "unsettled", ...data } satisfies Split;
       syncSettlement(circle, updated);
       if (current) Object.assign(current, updated);
       else circle.splits.push(updated);

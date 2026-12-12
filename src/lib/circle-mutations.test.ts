@@ -19,12 +19,14 @@ test("circle and related resources can be created, updated, and deleted", () => 
   mutateCircles(circles, "POST", circle.id, ["goals"], { name: "Trip", description: "", savedUsd: 1, targetUsd: 10, emoji: "🚙", color: "sage", contributors: [member.id], due: "" });
   const pot = circle.goals[0];
   mutateCircles(circles, "PATCH", circle.id, ["goals", pot.id], { ...pot, savedUsd: 2 });
-  assert.equal(pot.savedUsd, 2);
+  assert.equal(pot.savedUsd, 0);
   mutateCircles(circles, "POST", circle.id, ["splits"], { name: "Lunch", emoji: "🍲", paidBy: member.id, date: "", totalUsd: 10, yourShareUsd: 5, status: "unsettled" });
   const split = circle.splits[0];
+  assert.equal(split.status, "unsettled");
   assert.equal(circle.settlements[0].amountUsd, 5);
-  mutateCircles(circles, "PATCH", circle.id, ["splits", split.id], { ...split, yourShareUsd: 6 });
+  mutateCircles(circles, "PATCH", circle.id, ["splits", split.id], { ...split, yourShareUsd: 6, status: "settled" });
   assert.equal(circle.settlements[0].amountUsd, 6);
+  assert.equal(split.status, "unsettled");
   assert.throws(() => mutateCircles(circles, "DELETE", circle.id, ["members", member.id], undefined));
   mutateCircles(circles, "DELETE", circle.id, ["splits", split.id], undefined);
   assert.equal(circle.settlements.length, 0);

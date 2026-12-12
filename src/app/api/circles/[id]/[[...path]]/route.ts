@@ -1,6 +1,6 @@
 import { mutateCircles, MutationError } from "@/lib/circle-mutations";
 import { withStore } from "@/lib/store";
-import { isSameOrigin } from "@/lib/request-origin";
+import { isSameOrigin, readJson, RequestError } from "@/lib/request-origin";
 
 type Context = { params: Promise<{ id: string; path?: string[] }> };
 
@@ -8,11 +8,11 @@ async function mutate(request: Request, context: Context, method: "POST" | "PATC
   if (!isSameOrigin(request)) return Response.json({ error: "Cross-origin changes are not allowed." }, { status: 403 });
   try {
     const { id, path = [] } = await context.params;
-    const input: unknown = method === "DELETE" ? undefined : await request.json();
+    const input: unknown = method === "DELETE" ? (await readJson(request), undefined) : await readJson(request);
     const circles = await withStore((items) => mutateCircles(items, method, id, path, input), true);
     return Response.json({ circles }, { status: method === "POST" ? 201 : 200 });
   } catch (error) {
-    if (error instanceof MutationError) return Response.json({ error: error.message }, { status: error.status });
+    if (error instanceof MutationError || error instanceof RequestError) return Response.json({ error: error.message }, { status: error.status });
     if (error instanceof SyntaxError) return Response.json({ error: "Invalid JSON." }, { status: 400 });
     console.error("Circle update failed:", error);
     return Response.json({ error: "Could not save changes." }, { status: 500 });

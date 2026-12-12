@@ -1,3 +1,4 @@
+import "server-only";
 import { Connection, Keypair, PublicKey, SystemProgram, Transaction, TransactionInstruction } from "@solana/web3.js";
 import { z } from "zod";
 import { tokens, tokenSymbolSchema, type FxQuote } from "./coingecko";
@@ -33,7 +34,7 @@ export function associatedAddress(owner: PublicKey, mint: PublicKey): PublicKey 
 }
 
 const selectionSchema = z.object({
-  token: tokenSymbolSchema.optional(), mint: z.string().optional(), autoShield: z.boolean().default(false),
+  token: tokenSymbolSchema.optional(), mint: z.string().max(44).optional(), autoShield: z.boolean().default(false),
 }).refine((value) => Boolean(value.token) !== Boolean(value.mint), "Select one token or custom mint.");
 
 async function quote(search: URLSearchParams): Promise<FxQuote> {
@@ -44,7 +45,7 @@ async function quote(search: URLSearchParams): Promise<FxQuote> {
     throw new PaymentError(error.success ? error.data.error : "Quote unavailable.", response.status);
   }
   const parsed = z.object({
-    symbol: z.string().min(1), decimals: z.number().int().min(0).max(18).optional(),
+    symbol: z.string().min(1).max(64), decimals: z.number().int().min(0).max(18).optional(),
     usd: z.number().positive(), change24h: z.number().nullable(), liquidityUsd: z.number().nullable(),
     guard: z.enum(["SAFE", "CAUTION", "BLOCKED", "UNAVAILABLE"]), updatedAt: z.string(),
   }).safeParse(result);

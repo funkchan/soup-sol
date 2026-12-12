@@ -22,8 +22,8 @@ export function CircleEditor({ circle, onChange, onClose, memberId }: { circle: 
   const fields: Record<Kind, Field[]> = {
     circle: [{ key: "name", label: "Name" }, { key: "description", label: "Description" }, { key: "emoji", label: "Emoji" }],
     members: [{ key: "name", label: "Name" }, { key: "initials", label: "Initials" }, { key: "color", label: "Color" }, { key: "wallet", label: "Solana wallet" }],
-    goals: [{ key: "name", label: "Name" }, { key: "description", label: "Description" }, { key: "savedUsd", label: "Saved USD", type: "number" }, { key: "targetUsd", label: "Target USD", type: "number" }, { key: "emoji", label: "Emoji" }, { key: "color", label: "Color", options: ["peach", "yellow", "sage"].map((value) => ({ value, label: value })) }, { key: "due", label: "Due" }],
-    splits: [{ key: "name", label: "Name" }, { key: "emoji", label: "Emoji" }, { key: "paidBy", label: "Paid by", options: people }, { key: "date", label: "Date" }, { key: "totalUsd", label: "Total USD", type: "number" }, { key: "yourShareUsd", label: "Your share USD", type: "number" }, { key: "status", label: "Status", options: [{ value: "unsettled", label: "Unsettled" }, { value: "settled", label: "Settled (manual)" }] }],
+    goals: [{ key: "name", label: "Name" }, { key: "description", label: "Description" }, { key: "targetUsd", label: "Target USD", type: "number" }, { key: "emoji", label: "Emoji" }, { key: "color", label: "Color", options: ["peach", "yellow", "sage"].map((value) => ({ value, label: value })) }, { key: "due", label: "Due" }],
+    splits: [{ key: "name", label: "Name" }, { key: "emoji", label: "Emoji" }, { key: "paidBy", label: "Paid by", options: people }, { key: "date", label: "Date" }, { key: "totalUsd", label: "Total USD", type: "number" }, { key: "yourShareUsd", label: "Your share USD", type: "number" }],
   };
   const defaults: Record<string, string | number> = { emoji: "🍲", color: kind === "members" ? "#d7a07d" : "peach", savedUsd: 0, targetUsd: 100, totalUsd: 1, yourShareUsd: 1, date: new Date().toLocaleDateString(), status: "unsettled", paidBy: people[0]?.value ?? "" };
   const values = current ? Object.fromEntries(Object.entries(current)) : defaults;
@@ -46,7 +46,7 @@ export function CircleEditor({ circle, onChange, onClose, memberId }: { circle: 
     const base = kind === "circle" ? "/api/circles" : `/api/circles/${encodeURIComponent(circle.id)}/${kind}`;
     const url = current ? `${base}/${encodeURIComponent(current.id)}` : base;
     try {
-      const response = await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+      const response = await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) });
       const data = await response.json() as { circles?: Circle[]; error?: string };
       if (!response.ok || !data.circles) throw new Error(data.error ?? "Could not save changes.");
       onChange(data.circles);
