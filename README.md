@@ -24,6 +24,15 @@ npm test
 npm run build
 ```
 
+## Docker
+
+```sh
+docker build -t soup-sol .
+docker run -p 3000:3000 --env-file .env.local soup-sol
+```
+
+The container stores data in `/tmp/soup-data` by default; mount a writable volume there to persist it across container replacement. The prototype's security limitations below still apply.
+
 ## What's here
 
 - On first request, the server seeds `.data/soup-store.json` from `src/lib/schema.ts`. Set `SOUP_DATA_DIR` to use another directory. Invalid store files are retained as `.bak` files before reseeding. Use **Manage** to create, edit, or delete circles, members, pots, and splits. Deleting a member requires first reassigning their splits. A split, its payer's wallet, and its circle cannot be deleted or financially edited once a payment request exists. The file is local to the server and is not suitable for multiple server processes or serverless deployments.
