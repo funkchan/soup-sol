@@ -2,13 +2,13 @@ import { Connection, Keypair, PublicKey, SystemProgram, Transaction, Transaction
 import { z } from "zod";
 import { tokens, tokenSymbolSchema, type FxQuote } from "./coingecko";
 import { getQuoteResponse } from "./fx-server";
-import { circles as sampleCircles, type Circle, type Payment, type Settlement } from "./schema";
+import { demoWallets, legacyDemoWallets, type Circle, type Payment, type Settlement } from "./schema";
 import { amountInBaseUnits } from "./solana-pay";
 import { withStore } from "./store";
 
 export const TOKEN_PROGRAM = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
 export const ASSOCIATED_TOKEN_PROGRAM = new PublicKey("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
-const sampleWallets = new Set(sampleCircles.flatMap((circle) => circle.members.map((member) => member.wallet)));
+const sampleWallets = new Set([...demoWallets, ...legacyDemoWallets]);
 
 export class PaymentError extends Error {
   constructor(message: string, readonly status = 400) { super(message); }
@@ -64,11 +64,16 @@ export async function prepareSettlement(id: string, input: unknown): Promise<Set
   if (original.payment) return original;
   let recipient: PublicKey;
   try { recipient = new PublicKey(original.recipient); } catch { throw new PaymentError("Invalid recipient wallet."); }
-  if (sampleWallets.has(recipient.toBase58()) || !PublicKey.isOnCurve(recipient.toBytes())) throw new PaymentError("Replace the sample or off-curve recipient with a verified wallet before paying.");
+  if (!PublicKey.isOnCurve(recipient.toBytes())) throw new PaymentError("Replace the off-curve recipient with a valid wallet.");
+  const demoOnly = sampleWallets.has(recipient.toBase58());
 
   const selection = parsed.data;
-  let selected = await quote(new URLSearchParams(selection.mint ? { mint: selection.mint } : { token: selection.token! }));
+  const simulatedQuote = demoOnly && !process.env.COINGECKO_API_KEY && selection.token === "USDC";
+  let selected: FxQuote = simulatedQuote
+    ? { symbol: "USDC", usd: 1, change24h: null, liquidityUsd: null, guard: "UNAVAILABLE", updatedAt: new Date().toISOString() }
+    : await quote(new URLSearchParams(selection.mint ? { mint: selection.mint } : { token: selection.token! }));
   const autoShielded = selected.guard === "BLOCKED" && selection.autoShield;
+  const shieldedFrom = autoShielded ? selected.symbol : undefined;
   let symbol = selection.token;
   let mint = selection.mint ?? (symbol === "SOL" ? null : symbol ? tokens[symbol].mint : null);
   if (autoShielded) {
@@ -76,18 +81,18 @@ export async function prepareSettlement(id: string, input: unknown): Promise<Set
     symbol = "USDC";
     mint = tokens.USDC.mint;
   }
-  if (selected.guard !== "SAFE" && selected.guard !== "CAUTION") throw new PaymentError(`Liquidity Guard: ${selected.guard}. Payment not created.`);
+  if (!simulatedQuote && selected.guard !== "SAFE" && selected.guard !== "CAUTION") throw new PaymentError(`Liquidity Guard: ${selected.guard}. Payment not created.`);
   let decimals = symbol ? tokens[symbol].decimals : selected.decimals;
   if (decimals === undefined) throw new PaymentError("Mint decimals unavailable.");
   if (mint) {
     let mintKey: PublicKey;
     try { mintKey = new PublicKey(mint); } catch { throw new PaymentError("Invalid mint address."); }
-    if (process.env.ALCHEMY_API_KEY) {
+    if (process.env.ALCHEMY_API_KEY && !demoOnly) {
       const info = await rpcConnection().getAccountInfo(mintKey, "confirmed");
       if (!info || !info.owner.equals(TOKEN_PROGRAM) || info.data.length !== 82 || info.data[45] !== 1) throw new PaymentError("Only initialized classic SPL token mints are supported.");
       if (info.data[44] !== decimals) throw new PaymentError("Mint decimals do not match the quote.");
       decimals = info.data[44];
-    } else if (!symbol) {
+    } else if (!symbol && !demoOnly) {
       throw new PaymentError("An Alchemy key is required to validate custom mints.", 503);
     }
   }
@@ -95,7 +100,8 @@ export async function prepareSettlement(id: string, input: unknown): Promise<Set
   if (!Number.isFinite(value) || value <= 0 || value >= 1e21) throw new PaymentError("Payment amount is out of range.");
   const amount = value.toFixed(decimals).replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "");
   try { amountInBaseUnits(amount, decimals); } catch { throw new PaymentError("Payment amount cannot be represented in this token."); }
-  const payment: Payment = { reference: Keypair.generate().publicKey.toBase58(), mint, amount, decimals, symbol: selected.symbol, quoteUsd: selected.usd, quotedAt: selected.updatedAt, autoShielded, status: "PENDING" };
+  const guard = selected.guard === "SAFE" || selected.guard === "CAUTION" ? selected.guard : undefined;
+  const payment: Payment = { reference: Keypair.generate().publicKey.toBase58(), mint, amount, decimals, symbol: selected.symbol, quoteUsd: selected.usd, quotedAt: selected.updatedAt, autoShielded, shieldedFrom, demoOnly, simulatedQuote, guard, status: "PENDING" };
   return withStore((circles) => {
     const { circle, settlement } = findPayment(circles, id);
     if (settlement.payment) return settlement;
@@ -107,7 +113,7 @@ export async function prepareSettlement(id: string, input: unknown): Promise<Set
 
 export function buildTransfer(settlement: Settlement, payer: PublicKey, blockhash: string): Transaction {
   const payment = settlement.payment;
-  if (!payment || payment.status !== "PENDING") throw new PaymentError("No pending payment request.", 409);
+  if (!payment || payment.status !== "PENDING" || payment.demoOnly) throw new PaymentError("No live pending payment request.", 409);
   const recipient = new PublicKey(settlement.recipient);
   const reference = new PublicKey(payment.reference);
   const units = amountInBaseUnits(payment.amount, payment.decimals);

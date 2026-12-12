@@ -25,6 +25,7 @@ test("payment preparation, Blink transaction, and verified receipt share immutab
     const { matchesPayment } = await import("./verify-settlement");
     const { POST: prepare } = await import("../app/api/settlements/[id]/route");
     const { POST: verify } = await import("../app/api/settlements/[id]/verify/route");
+    const { POST: contribute } = await import("../app/api/circles/[id]/pots/[goalId]/contributions/route");
     const action = await import("../app/api/actions/settle/[id]/route");
     const recipient = Keypair.generate().publicKey;
     const payer = Keypair.generate().publicKey;
@@ -51,7 +52,7 @@ test("payment preparation, Blink transaction, and verified receipt share immutab
     assert.equal(settlement.payment.autoShielded, true);
     assert.equal(settlement.payment.amount, "21.6");
     const reference = new PublicKey(settlement.payment.reference);
-    const uri = createSolanaPayUrl(settlement, "Dinner");
+    const uri = createSolanaPayUrl(settlement);
     const query = new URLSearchParams(uri.split("?")[1]);
     assert.equal(query.get("reference"), reference.toBase58());
     assert.equal(query.get("spl-token"), tokens.USDC.mint);
@@ -60,7 +61,7 @@ test("payment preparation, Blink transaction, and verified receipt share immutab
     const nativeTransfer = buildTransfer(native, payer, Keypair.generate().publicKey.toBase58()).instructions[0];
     assert.equal(nativeTransfer.keys[2].pubkey.toBase58(), reference.toBase58());
     assert.equal(nativeTransfer.data.readBigUInt64LE(4).toString(), "100000000");
-    assert.equal(new URLSearchParams(createSolanaPayUrl(native, "Dinner").split("?")[1]).has("spl-token"), false);
+    assert.equal(new URLSearchParams(createSolanaPayUrl(native).split("?")[1]).has("spl-token"), false);
     const repeated = await prepare(new Request("http://localhost/api/settlements/groceries", { method: "POST", body: JSON.stringify({ token: "SOL" }) }), context);
     assert.equal((await repeated.json()).settlement.payment.reference, reference.toBase58());
     await assert.rejects(withStore((circles) => mutateCircles(circles, "DELETE", circles[0].id, ["splits", "groceries"], undefined), true), /payment request/);
@@ -135,6 +136,28 @@ test("payment preparation, Blink transaction, and verified receipt share immutab
     assert.equal((await noKey.json()).demoAllowed, true);
     const noKeyDemo = await verify(new Request("http://localhost/api/settlements/coffee/verify", { method: "POST", body: JSON.stringify({ demo: true }) }), coffee);
     assert.equal((await noKeyDemo.json()).settlement.payment.status, "DEMO");
+
+    const pot = { params: Promise.resolve({ id: "sunday-table", goalId: "cabin" }) };
+    const contribution = await contribute(new Request("http://localhost/api/circles/sunday-table/pots/cabin/contributions", { method: "POST", body: JSON.stringify({ memberId: "sam", amountUsd: 12.34 }) }), pot);
+    assert.equal(contribution.status, 201);
+    const created = await contribution.json();
+    const contributionSettlement = created.circles[0].settlements.find((entry: { splitId: string }) => entry.splitId === created.splitId);
+    const contributionContext = { params: Promise.resolve({ id: contributionSettlement.id }) };
+    delete process.env.COINGECKO_API_KEY;
+    const demoPrepare = await prepare(new Request("http://localhost/api/settlements/demo", { method: "POST", body: JSON.stringify({ token: "USDC" }) }), contributionContext);
+    const demoPayment = (await demoPrepare.json()).settlement.payment;
+    assert.equal(demoPayment.demoOnly, true);
+    assert.equal(demoPayment.simulatedQuote, true);
+    const demoMetadata = await action.GET(new Request("http://localhost/api/actions/settle/demo"), contributionContext);
+    assert.equal((await demoMetadata.json()).disabled, true);
+    const demoAction = await action.POST(new Request("http://localhost/api/actions/settle/demo", { method: "POST", body: JSON.stringify({ account: payer.toBase58() }) }), contributionContext);
+    assert.equal(demoAction.status, 409);
+    const confirmContribution = () => verify(new Request("http://localhost/api/settlements/demo/verify", { method: "POST", body: JSON.stringify({ demo: true }) }), contributionContext);
+    assert.equal((await (await confirmContribution()).json()).status, "DEMO");
+    assert.equal((await (await confirmContribution()).json()).status, "DEMO");
+    const goal = await withStore((circles) => circles[0].goals.find((entry) => entry.id === "cabin"));
+    assert.equal(goal?.savedUsd, 852.34);
+    assert.equal(goal?.demoSavedUsd, 12.34);
   } finally {
     globalThis.fetch = originalFetch;
     if (originalAlchemy === undefined) delete process.env.ALCHEMY_API_KEY; else process.env.ALCHEMY_API_KEY = originalAlchemy;

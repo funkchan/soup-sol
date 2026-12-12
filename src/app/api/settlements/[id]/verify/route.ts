@@ -11,10 +11,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     const body: unknown = await request.json();
     if (!body || typeof body !== "object" || ("demo" in body && typeof body.demo !== "boolean")) return Response.json({ error: "Invalid verification request." }, { status: 400 });
     const demo = "demo" in body && body.demo === true;
-    if (demo && process.env.ALCHEMY_API_KEY && process.env.SOUP_DEMO_MODE !== "true") throw new PaymentError("Demo confirmation is disabled.", 403);
     const settlement = await withStore((circles) => findPayment(circles, id).settlement);
     const payment = settlement.payment;
     if (!payment) throw new PaymentError("Prepare a payment first.", 409);
+    if (demo && !payment.demoOnly && process.env.ALCHEMY_API_KEY && process.env.SOUP_DEMO_MODE !== "true") throw new PaymentError("Demo confirmation is disabled.", 403);
+    if (!demo && payment.demoOnly) throw new PaymentError("Demo requests cannot be paid or verified on-chain.", 403);
     if (payment.status !== "PENDING") return Response.json({ status: payment.status, settlement });
     let signature: string | undefined;
     if (!demo) {
@@ -39,6 +40,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
         const split = circle.splits.find((entry) => entry.id === current.splitId);
         if (!split) throw new PaymentError("Split not found.", 409);
         split.status = "settled";
+        if (current.goalId) {
+          const goal = circle.goals.find((entry) => entry.id === current.goalId);
+          if (!goal) throw new PaymentError("Pot not found.", 409);
+          goal.savedUsd = Math.round((goal.savedUsd + current.amountUsd) * 100) / 100;
+          if (demo) goal.demoSavedUsd = Math.round(((goal.demoSavedUsd ?? 0) + current.amountUsd) * 100) / 100;
+        }
       }
       return current;
     }, true);

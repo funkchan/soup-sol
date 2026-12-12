@@ -1,18 +1,40 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { PublicKey } from "@solana/web3.js";
 import {
-  ArrowDownLeft, ArrowRight, ArrowUpRight, Check, ChevronDown,
+  ArrowRight, ArrowUpRight, Check, ChevronDown,
   CookingPot, ExternalLink, Heart, Info, Leaf, LockKeyhole, ShieldCheck, Sparkles,
-  UsersRound, Wallet, X,
+  UsersRound, Wallet, X, ShieldOff, TriangleAlert, CircleHelp,
 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { tokens, type FxQuote, type TokenSymbol } from "@/lib/coingecko";
 import { createSolanaPayUrl } from "@/lib/solana-pay";
-import { circles as sampleCircles, type Circle, type Settlement, type Split } from "@/lib/schema";
+import { circles as sampleCircles, demoWallets, legacyDemoWallets, type Circle, type Settlement, type Split, type Goal } from "@/lib/schema";
 import { CircleEditor } from "./circle-editor";
 
 const money = (amount: number) => `$${amount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const geckoLink = <a href="https://www.coingecko.com/en/api" target="_blank" rel="noopener noreferrer">Data powered by CoinGecko API</a>;
+const isValidWallet = (wallet: string) => {
+  try { const key = new PublicKey(wallet); return key.toBase58() === wallet && PublicKey.isOnCurve(key.toBytes()); } catch { return false; }
+};
+
+function Guard({ quote, loading }: { quote: FxQuote | null; loading: boolean }) {
+  const state = quote?.guard ?? "UNAVAILABLE";
+  const Icon = state === "SAFE" ? ShieldCheck : state === "BLOCKED" ? ShieldOff : state === "CAUTION" ? TriangleAlert : CircleHelp;
+  const depth = quote?.liquidityUsd;
+  const swing = quote?.change24h;
+  return <div className={`guard-box guard-${state.toLowerCase()}`}>
+    <Icon size={20} aria-hidden="true" /><div className="guard-content">
+      <div className="guard-heading"><strong>Liquidity Guard</strong><span className="guard-pill">{loading ? "CHECKING" : state}</span></div>
+      <div className="gauge-label"><span>Pool depth</span><strong>{depth == null ? "Unavailable" : money(depth)}</strong></div>
+      <div className="gauge depth-gauge"><i style={{ width: `${Math.min(100, (depth ?? 0) / 250000 * 100)}%` }} /></div><div className="gauge-label"><span>$50k</span><span>$250k</span></div>
+      <div className="gauge-label"><span>24h change</span><strong>{swing == null ? "Unavailable" : `${swing.toFixed(2)}%`}</strong></div>
+      <div className="gauge swing-gauge"><i style={{ width: `${Math.min(100, Math.abs(swing ?? 0) / 15 * 100)}%` }} /></div><div className="gauge-label"><span>0%</span><span>±15%</span></div>
+      {geckoLink}
+    </div>
+  </div>;
+}
 
 function Avatars({ circle, ids, small = false }: { circle: Circle; ids: string[]; small?: boolean }) {
   return (
@@ -25,7 +47,37 @@ function Avatars({ circle, ids, small = false }: { circle: Circle; ids: string[]
   );
 }
 
-function SettlementModal({ circle, split, settlement, onClose, onUpdated }: { circle: Circle; split: Split; settlement: Settlement; onClose: () => void; onUpdated: () => Promise<void> }) {
+function PitchIn({ circle, goal, onClose, onCreated }: { circle: Circle; goal: Goal; onClose: () => void; onCreated: (circles: Circle[], splitId: string) => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [amount, setAmount] = useState("");
+  const [custodian, setCustodian] = useState(circle.members[0]?.id ?? "");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { dialog.current?.showModal(); }, []);
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    setBusy(true); setError("");
+    try {
+      const response = await fetch(`/api/circles/${encodeURIComponent(circle.id)}/pots/${encodeURIComponent(goal.id)}/contributions`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ memberId: custodian, amountUsd: Number(amount) }) });
+      const data = await response.json() as { circles?: Circle[]; splitId?: string; error?: string };
+      if (!response.ok || !data.circles || !data.splitId) throw new Error(data.error ?? "Could not create contribution.");
+      onCreated(data.circles, data.splitId);
+    } catch (err) { setError(err instanceof Error ? err.message : "Could not create contribution."); }
+    finally { setBusy(false); }
+  }
+  return <dialog ref={dialog} className="modal native-modal" onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); onClose(); } }} onCancel={(event) => { event.preventDefault(); onClose(); }} aria-labelledby="pitch-title">
+    <div className="modal-head"><h2 id="pitch-title">Pitch in: {goal.name}</h2><button className="icon-button" onClick={onClose} aria-label="Close">×</button></div>
+    <p>Choose who will hold the contribution for your circle.</p>
+    <form onSubmit={(event) => void submit(event)}>
+      <label className="editor-label">Custodian<select value={custodian} onChange={(event) => setCustodian(event.target.value)}>{circle.members.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select></label>
+      <label className="editor-label">Contribution (USD)<input type="number" min="0.01" step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} required /></label>
+      {error && <p className="error-text" role="alert">{error}</p>}
+      <div className="editor-actions"><button className="settle-button" disabled={busy}>Continue to settlement</button></div>
+    </form>
+  </dialog>;
+}
+
+function SettlementModal({ circle, split, settlement, onClose, onUpdated, onManageMember }: { circle: Circle; split: Split; settlement: Settlement; onClose: () => void; onUpdated: () => Promise<void>; onManageMember: (id: string) => void }) {
   const [symbol, setSymbol] = useState<TokenSymbol | "CUSTOM">("USDC");
   const [mint, setMint] = useState("");
   const [quote, setQuote] = useState<FxQuote | null>(null);
@@ -37,14 +89,17 @@ function SettlementModal({ circle, split, settlement, onClose, onUpdated }: { ci
   const [demoAllowed, setDemoAllowed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  const [shieldQuote, setShieldQuote] = useState<FxQuote | null>(null);
+  const [simulatedQuote, setSimulatedQuote] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
   const payer = circle.members.find((member) => member.id === split.paidBy);
+  const validWallet = isValidWallet(stored.recipient);
+  const demoWallet = [...demoWallets, ...legacyDemoWallets].includes(stored.recipient);
 
   useEffect(() => {
     setOrigin(window.location.origin);
-    const handleKey = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
-    window.addEventListener("keydown", handleKey);
-    return () => window.removeEventListener("keydown", handleKey);
-  }, [onClose]);
+    dialog.current?.showModal();
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -62,12 +117,18 @@ function SettlementModal({ circle, split, settlement, onClose, onUpdated }: { ci
     const controller = new AbortController();
     setLoading(true);
     setQuote(null);
+    setSimulatedQuote(false);
     setError("");
     async function load() {
       try {
         const query = symbol === "CUSTOM" ? `mint=${encodeURIComponent(mint.trim())}` : `token=${symbol}`;
         const response = await fetch(`/api/fx?${query}`, { signal: controller.signal });
         const data = await response.json();
+        if (response.status === 503 && demoWallet && symbol === "USDC") {
+          setSimulatedQuote(true);
+          setQuote({ symbol: "USDC", usd: 1, liquidityUsd: null, change24h: null, guard: "UNAVAILABLE", updatedAt: new Date().toISOString() });
+          return;
+        }
         if (!response.ok) throw new Error(data.error || "Could not load a live quote.");
         setQuote(data as FxQuote);
       } catch (err) {
@@ -78,13 +139,28 @@ function SettlementModal({ circle, split, settlement, onClose, onUpdated }: { ci
     }
     const timer = window.setTimeout(() => { void load(); }, symbol === "CUSTOM" ? 350 : 0);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [symbol, mint, stored.payment]);
+  }, [symbol, mint, stored.payment, demoWallet]);
+
+  useEffect(() => {
+    setShieldQuote(null);
+    if (stored.payment || quote?.guard !== "BLOCKED" || !autoShield) return;
+    const controller = new AbortController();
+    fetch("/api/fx?token=USDC", { signal: controller.signal }).then(async (response) => {
+      const data = await response.json() as FxQuote & { error?: string };
+      if (!response.ok) throw new Error(data.error ?? "Could not load USDC quote.");
+      setShieldQuote(data);
+    }).catch((err: unknown) => { if (!controller.signal.aborted) setError(err instanceof Error ? err.message : "Could not load USDC quote."); });
+    return () => controller.abort();
+  }, [quote, autoShield, stored.payment]);
 
   const decimals = symbol === "CUSTOM" ? quote?.decimals : tokens[symbol].decimals;
   const amount = quote && decimals !== undefined ? (settlement.amountUsd / quote.usd).toFixed(decimals).replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "") : null;
   const payment = stored.payment;
-  const payUrl = payment?.status === "PENDING" ? createSolanaPayUrl(stored, split.name) : null;
+  const payUrl = payment?.status === "PENDING" && !payment.demoOnly ? createSolanaPayUrl(stored) : null;
   const actionUrl = origin ? `${origin}/api/actions/settle/${encodeURIComponent(settlement.id)}` : "";
+  const blinkUrl = actionUrl ? `https://dial.to/?action=${encodeURIComponent(`solana-action:${actionUrl}`)}` : "";
+  const shielded = quote?.guard === "BLOCKED" && autoShield;
+  const shieldAmount = shieldQuote ? (settlement.amountUsd / shieldQuote.usd).toFixed(tokens.USDC.decimals).replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "") : null;
 
   async function prepare() {
     setBusy(true); setError(""); setNotice("");
@@ -115,8 +191,7 @@ function SettlementModal({ circle, split, settlement, onClose, onUpdated }: { ci
   }
 
   return (
-    <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <section className="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <dialog ref={dialog} className="modal native-modal" aria-labelledby="modal-title" onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); onClose(); } }} onCancel={(event) => { event.preventDefault(); onClose(); }}>
         <div className="modal-head">
           <div><span className="eyebrow">LET&apos;S SETTLE UP</span><h2 id="modal-title">A little less to owe.</h2></div>
           <button className="icon-button" onClick={onClose} aria-label="Close settlement preview"><X size={20} /></button>
@@ -126,7 +201,8 @@ function SettlementModal({ circle, split, settlement, onClose, onUpdated }: { ci
           <div><strong>{split.name}</strong><p>To {payer?.name} · your share</p></div>
           <strong className="settle-amount">{money(split.yourShareUsd)}</strong>
         </div>
-        <div className="demo-notice"><Info size={17} /> <span><strong>Check the recipient.</strong> Seeded wallets are examples. Replace and verify them before sending funds.</span></div>
+        {demoWallet && <div className="demo-notice"><Info size={17} /> <span><strong>Demo address.</strong> This request is simulation only. Never send funds to this wallet.</span></div>}
+        {!validWallet && payer && <div className="wallet-alert"><span>Add wallet for {payer.name}</span><button className="settle-button" onClick={() => onManageMember(payer.id)}>Manage wallet</button></div>}
         {!payment && <>
         <label className="field-label" htmlFor="token">PAY WITH</label>
         <div className="select-wrap token-select">
@@ -138,36 +214,40 @@ function SettlementModal({ circle, split, settlement, onClose, onUpdated }: { ci
         </div>
         {symbol === "CUSTOM" && <label className="field-label">SOLANA MINT ADDRESS<input className="mint-input" value={mint} onChange={(event) => setMint(event.target.value)} placeholder="Paste a base58 mint address" autoComplete="off" /></label>}
         <div className="quote-line" aria-live="polite">
-          {loading ? "Fetching a fresh quote…" : error ? <span className="error-text">{error}</span> : quote && amount ? <><span>Estimated amount</span><strong>{amount} {quote.symbol}</strong></> : null}
+          {loading ? "Fetching a fresh quote…" : shielded ? <><span>{quote?.symbol} ✕ → USDC ✓</span><strong>{shieldAmount ? `${shieldAmount} USDC` : "Checking USDC…"}</strong></> : quote && amount ? <><span>{simulatedQuote ? "Demo quote · not live" : "Estimated amount"}</span><strong>{amount} {quote.symbol}</strong></> : null}
         </div>
-        <div className={`guard-box ${quote?.guard === "SAFE" ? "guard-pass" : "guard-warning"}`}>
-          <ShieldCheck size={19} />
-          <div>
-            <strong>Liquidity Guard <span>{loading ? "CHECKING" : quote?.guard ?? "UNAVAILABLE"}</span></strong>
-            <p>{quote?.liquidityUsd != null ? `Largest reported pool: ${money(quote.liquidityUsd)}. 24h change: ${quote.change24h == null ? "unavailable" : `${quote.change24h.toFixed(2)}%`}.` : "A live pool check is required before previewing a payment request."} {quote?.guard === "CAUTION" ? "Consider USDC instead." : ""}</p>
-          </div>
-        </div>
+        <Guard quote={quote} loading={loading} />
         <label className="shield-note"><LockKeyhole size={15} /><input type="checkbox" checked={autoShield} onChange={(event) => setAutoShield(event.target.checked)} /><span><strong>USDC auto-shield</strong> · Use USDC if the selected token is blocked. No swap is performed.</span></label>
-        <button className="settle-button" disabled={busy || loading || !quote || (quote.guard !== "SAFE" && quote.guard !== "CAUTION" && !(quote.guard === "BLOCKED" && autoShield))} onClick={() => void prepare()}>Create payment request</button>
+        <button className="settle-button" disabled={!validWallet || busy || loading || !quote || (shielded ? !shieldQuote || !["SAFE", "CAUTION"].includes(shieldQuote.guard) : !simulatedQuote && !["SAFE", "CAUTION"].includes(quote.guard))} onClick={() => void prepare()}>{shielded ? "Shield to USDC & create request" : "Create payment request"}</button>
         </>}
         {payment && <>
-        <div className="quote-line"><span>Fixed payment amount</span><strong>{payment.amount} {payment.symbol}</strong></div>
-        {payment.autoShielded && <div className="guard-box guard-pass">Auto-shielded to USDC</div>}
-        <p className="modal-footnote">Quote fixed at ${payment.quoteUsd} per {payment.symbol} on {payment.quotedAt}. Payment requests cannot be edited once created.</p>
+        <div className="diner-check">
+        <div className={`check-stamp stamp-${payment.status.toLowerCase()}`}>{payment.status}</div>
+        <div className="check-header">SOUP · CHECK #{settlement.id.slice(0, 7).toUpperCase()}</div>
+        <div className="check-row"><span>Item</span><strong>{split.name}</strong></div>
+        <div className="check-row"><span>Share</span><strong>{money(settlement.amountUsd)}</strong></div>
+        <div className="check-row"><span>{payment.simulatedQuote ? "Demo rate (not live)" : "Rate"}</span><strong>{money(payment.quoteUsd)} / {payment.symbol}</strong></div>
+        <div className="check-row check-total"><span>TOTAL</span><strong>{payment.amount} {payment.symbol}</strong></div>
+        {payment.autoShielded && <p>Shielded from {payment.shieldedFrom ?? "selected token"} (Liquidity BLOCKED)</p>}
+        <p>{new Date(payment.quotedAt).toLocaleString()}</p>
+        {payment.demoOnly && <p><strong>Demo only. No real payment can be made.</strong></p>}
+        {payment.signature && <a href={`https://solscan.io/tx/${encodeURIComponent(payment.signature)}`} target="_blank" rel="noreferrer">View on Solscan</a>}
+        {geckoLink}
+        </div>
         <div className="preview-row">
-          <div className="qr-box">{payUrl && <QRCodeSVG value={payUrl} size={180} marginSize={4} title="Solana Pay settlement QR code" />}</div>
+          <div className="qr-box">{payUrl ? <QRCodeSVG value={payUrl} size={232} level="L" marginSize={4} bgColor="#FFFDF6" title="Solana Pay settlement QR code" /> : <span>{payment.demoOnly ? "Demo only" : payment.status}</span>}</div>
           <div>
             <strong>Solana Pay</strong>
-            <p>Scan with a Solana Pay wallet. Verify the destination before signing.</p>
-            {actionUrl && <a className="preview-link" href={actionUrl} target="_blank" rel="noreferrer">View Blink metadata <ExternalLink size={13} /></a>}
+            <p>{payment.demoOnly ? "Simulation only. There is no payment QR." : "Scan with a Solana Pay wallet. Verify the destination before signing."}</p>
+            <span className={`guard-chip guard-${(payment.guard ?? "UNAVAILABLE").toLowerCase()}`}>Liquidity Guard · {payment.guard ?? "UNAVAILABLE"}</span>
+            {!payment.demoOnly && actionUrl && <div className="editor-actions"><button className="settle-button" onClick={() => { void navigator.clipboard.writeText(blinkUrl).then(() => setNotice("Blink copied."), () => setError("Could not copy Blink.")); }}>Copy Blink</button><a className="settle-button" href={blinkUrl} target="_blank" rel="noopener noreferrer">Open Blink <ExternalLink size={13} /></a></div>}
           </div>
         </div>
         {payUrl && <><div className="pay-preview"><span>SOLANA PAY REQUEST</span><code>{payUrl}</code></div><div className="pay-preview"><span>RECIPIENT WALLET</span><code>{stored.recipient}</code></div><div className="editor-actions"><button className="settle-button" onClick={() => { void navigator.clipboard.writeText(payUrl).then(() => setNotice("Payment link copied."), () => setError("Could not copy the payment link.")); }}>Copy payment link</button><button className="settle-button" onClick={() => { void navigator.clipboard.writeText(stored.recipient).then(() => setNotice("Wallet address copied."), () => setError("Could not copy the wallet address.")); }}>Copy wallet</button></div></>}
-        {payment.status === "PENDING" ? <div className="editor-actions"><button className="settle-button" disabled={busy} onClick={() => void verify(false)}>Verify on-chain</button>{demoAllowed && <button className="settle-button" disabled={busy} onClick={() => void verify(true)}>Demo Confirm (no payment)</button>}</div> : <p className="modal-footnote"><strong>{payment.status === "DEMO" ? "Demo confirmed — no on-chain payment" : "PAID"}</strong>{payment.signature && <> · <a href={`https://solscan.io/tx/${encodeURIComponent(payment.signature)}`} target="_blank" rel="noreferrer">View on Solscan</a></>}</p>}
+        {payment.status === "PENDING" ? <div className="editor-actions">{!payment.demoOnly && <button className="settle-button" disabled={busy} onClick={() => void verify(false)}>Verify on-chain</button>}{(demoAllowed || payment.demoOnly) && <button className="settle-button" disabled={busy} onClick={() => void verify(true)}>Demo Confirm (no payment)</button>}</div> : <p className="modal-footnote"><strong>{payment.status === "DEMO" ? "Demo confirmed — no on-chain payment. Pot totals may include simulated contributions." : "PAID"}</strong></p>}
         </>}
         {error && <p className="error-text" role="alert">{error}</p>}{notice && <p className="modal-footnote" role="status">{notice}</p>}
-      </section>
-    </div>
+    </dialog>
   );
 }
 
@@ -177,6 +257,8 @@ export default function Home() {
   const [circleId, setCircleId] = useState(sampleCircles[0].id);
   const [activeSplit, setActiveSplit] = useState<Split | null>(null);
   const [editing, setEditing] = useState(false);
+  const [editMember, setEditMember] = useState<string>();
+  const [pitchGoal, setPitchGoal] = useState<Goal | null>(null);
   const circle = circles.find((item) => item.id === circleId) ?? circles[0];
   useEffect(() => {
     const controller = new AbortController();
@@ -208,7 +290,7 @@ export default function Home() {
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <a className="brand" href="/" aria-label="SOUP home"><span className="brand-icon"><CookingPot size={22} strokeWidth={2.2} /></span><span>soup<span className="brand-dot">.</span></span></a>
+        <a className="brand" href="/" aria-label="SOUP home"><img className="brand-icon" src="/icon.svg" width="33" height="33" alt="" /><span>soup<span className="brand-dot">.</span></span></a>
         <div className="sidebar-label">YOUR LITTLE CORNER</div>
         <div className="nav-active"><CookingPot size={18} /><span>Overview</span><span className="nav-dot" /></div>
         <div className="sidebar-separator" />
@@ -217,7 +299,7 @@ export default function Home() {
         <div className="sidebar-bottom">
           <div className="sidebar-illustration"><span>✳</span><CookingPot size={46} strokeWidth={1.2} /><span>✳</span></div>
           <strong>Better, together.</strong>
-          <p>Little contributions make lovely things happen.</p>
+          <p>Small gifts, shared dreams.</p>
           <div className="sidebar-heart"><Heart size={13} fill="currentColor" /> MADE FOR SHARING</div>
         </div>
         <div className="profile"><span className="profile-avatar">Y</span><span><strong>You</strong><small>Personal account</small></span><ChevronDown size={16} /></div>
@@ -232,7 +314,7 @@ export default function Home() {
           {storeError && <p className="error-text" role="alert">{storeError} Showing sample data instead.</p>}
           <div className="mobile-brand"><CookingPot size={20} /> soup.</div>
           <div className="welcome-row">
-            <div><div className="overline"><Sparkles size={14} /> YOUR SHARED SPACE</div><h1>Good things are<br /><em>better shared.</em></h1><p className="intro">A little place for the things you&apos;re making happen, together.</p></div>
+            <div><div className="overline"><Sparkles size={14} /> YOUR SHARED SPACE</div><h1>Good things are<br /><em>better shared.</em></h1><p className="intro">A little place for shared dreams.</p></div>
             <div className="welcome-art" aria-hidden="true"><span className="art-sparkle one">✳</span><span className="art-sparkle two">✴</span><div className="steam">⌇ &nbsp;⌇ &nbsp;⌇</div><div className="pot"><span>♥</span></div><div className="pot-shadow" /></div>
           </div>
 
@@ -249,33 +331,34 @@ export default function Home() {
 
           <section className="section pots-section">
             <div className="section-heading"><div><div className="section-kicker"><span>01</span> DREAMING UP SOMETHING GOOD</div><h2>Communal pots <span>✳</span></h2><p>Big dreams start with a little from everyone.</p></div><span className="section-count">{circle.goals.length} ACTIVE POTS</span></div>
-            <div className="goals-grid">
+            <div className="goals-grid" tabIndex={0} aria-label="Communal pots">
               {circle.goals.map((goal) => {
                 const progress = Math.min(100, Math.round(goal.savedUsd / goal.targetUsd * 100));
                 return <article className="goal-card" key={goal.id}>
                   <div className={`goal-art ${goal.color}`}><span className="goal-doodle doodle-one">✳</span><span className="goal-emoji">{goal.emoji}</span><span className="goal-doodle doodle-two">✦</span><span className="goal-tag">THE GOOD STUFF</span></div>
-                  <div className="goal-body"><h3>{goal.name}</h3><p>{goal.description}</p><div className="progress-label"><strong>{money(goal.savedUsd)}</strong><span>of {money(goal.targetUsd)}</span></div><div className="progress-track"><div style={{ width: `${progress}%` }} /></div><div className="goal-meta"><Avatars circle={circle} ids={goal.contributors} small /><span>{progress}% there <span>·</span> {goal.due}</span></div></div>
+                  <div className="goal-body"><h3>{goal.name}</h3><p>{goal.description}</p><div className="progress-label"><strong>{money(goal.savedUsd)}</strong><span>of {money(goal.targetUsd)}</span></div>{Boolean(goal.demoSavedUsd) && <p>Includes {money(goal.demoSavedUsd ?? 0)} simulated</p>}<div className="progress-track"><div style={{ width: `${progress}%` }} /></div><div className="goal-meta"><Avatars circle={circle} ids={goal.contributors} small /><span>{progress}% there <span>·</span> {goal.due}</span></div><button className="settle-button pitch-button" onClick={() => setPitchGoal(goal)}>Pitch in</button></div>
                 </article>;
               })}
             </div>
           </section>
 
           <section className="section bowls-section">
-            <div className="section-heading"><div><div className="section-kicker"><span>02</span> A LITTLE GIVE AND TAKE</div><h2>Shared bowls <span>✳</span></h2><p>Keep track of the little things, without keeping score.</p></div><span className="section-count">RECENT ACTIVITY</span></div>
+            <div className="section-heading"><div><div className="section-kicker"><span>02</span> A LITTLE GIVE AND TAKE</div><h2>Shared bowls <span>✳</span></h2><p>Keep the little things together.</p></div><span className="section-count">RECENT ACTIVITY</span></div>
             <div className="ledger">
               {circle.splits.map((split) => {
                 const payer = circle.members.find((member) => member.id === split.paidBy);
                 const payment = circle.settlements.find((entry) => entry.splitId === split.id)?.payment;
-                return <div className="ledger-row" key={split.id}><div className="split-emoji">{split.emoji}</div><div className="split-name"><strong>{split.name}</strong><span>{payer?.name} paid · {split.date}</span></div><div className="split-total"><strong>{money(split.totalUsd)}</strong><span>total</span></div><div className="split-share"><strong>{money(split.yourShareUsd)}</strong><span>your share</span></div>{split.status === "unsettled" ? <button className="settle-button" onClick={() => setActiveSplit(split)}>Settle up <ArrowRight size={15} /></button> : payment ? <button className="settle-button" onClick={() => setActiveSplit(split)}>{payment.status === "DEMO" ? "Demo receipt" : "Receipt"}</button> : <span className="settled"><Check size={14} /> Settled</span>}</div>;
+                return <div className="ledger-row" key={split.id}><div className="split-emoji">{split.emoji}</div><div className="split-name"><strong>{split.name}</strong><span>{payer?.name} paid · {split.date}</span></div><div className="split-total"><strong>{money(split.totalUsd)}</strong><span>total</span></div><div className="split-share"><strong>{money(split.yourShareUsd)}</strong><span>your share</span></div>{split.status === "unsettled" ? <button className="settle-button" onClick={() => setActiveSplit(split)}>{payment ? "Pending · View check" : <>Settle up <ArrowRight size={15} /></>}</button> : payment ? <button className="settle-button" onClick={() => setActiveSplit(split)}>{payment.status === "DEMO" ? "Demo receipt" : "Receipt"}</button> : <span className="settled"><Check size={14} /> Settled</span>}</div>;
               })}
             </div>
           </section>
-          <div className="bottom-note"><div><span className="bottom-note-icon"><Leaf size={18} /></span><span><strong>Good things grow when we share.</strong><small>Thanks for making this little corner a little warmer.</small></span></div><Heart size={20} /></div>
-          <footer><span>Made with <Heart size={12} fill="currentColor" /> for your people.</span><span>Data powered by CoinGecko API <ArrowDownLeft size={12} /></span></footer>
+          <div className="bottom-note"><div><span className="bottom-note-icon"><Leaf size={18} /></span><span><strong>Good things grow when we share.</strong><small>Thanks for being here.</small></span></div><Heart size={20} /></div>
+          <footer><span>Made with <Heart size={12} fill="currentColor" /> for your people.</span>{geckoLink}</footer>
         </div>
       </main>
-      {activeSplit && activeSettlement && <SettlementModal circle={circle} split={activeSplit} settlement={activeSettlement} onClose={() => setActiveSplit(null)} onUpdated={refreshCircles} />}
-      {editing && <CircleEditor circle={circle} onClose={() => setEditing(false)} onChange={(items) => { setCircles(items); if (!items.some((item) => item.id === circleId)) { setCircleId(items[0].id); setEditing(false); } }} />}
+      {activeSplit && activeSettlement && <SettlementModal circle={circle} split={activeSplit} settlement={activeSettlement} onClose={() => setActiveSplit(null)} onUpdated={refreshCircles} onManageMember={(id) => { setActiveSplit(null); setEditMember(id); setEditing(true); }} />}
+      {editing && <CircleEditor circle={circle} memberId={editMember} onClose={() => { setEditing(false); setEditMember(undefined); }} onChange={(items) => { setCircles(items); if (!items.some((item) => item.id === circleId)) { setCircleId(items[0].id); setEditing(false); } }} />}
+      {pitchGoal && <PitchIn circle={circle} goal={pitchGoal} onClose={() => setPitchGoal(null)} onCreated={(items, id) => { setCircles(items); setPitchGoal(null); setActiveSplit(items.find((entry) => entry.id === circleId)?.splits.find((entry) => entry.id === id) ?? null); }} />}
     </div>
   );
 }

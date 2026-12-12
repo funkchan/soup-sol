@@ -10,7 +10,7 @@ const memberFields = member.omit({ id: true }).extend({
     try { return new PublicKey(value).toBase58() === value; } catch { return false; }
   }, "Enter a valid Solana wallet address."),
 });
-const goalFields = goal.omit({ id: true });
+const goalFields = goal.omit({ id: true, demoSavedUsd: true });
 const splitFields = split.omit({ id: true });
 
 export class MutationError extends Error {
@@ -77,6 +77,7 @@ export function mutateCircles(circles: Circle[], method: "POST" | "PATCH" | "DEL
   } else if (collection === "goals") {
     const current = circle.goals.find((entry) => entry.id === itemId);
     if (method !== "POST" && !current) throw new MutationError("Pot not found.", 404);
+    if (method === "DELETE" && current && circle.settlements.some((entry) => entry.goalId === current.id)) throw new MutationError("Cannot delete a pot with contributions.");
     if (method === "DELETE" && current) circle.goals.splice(circle.goals.indexOf(current), 1);
     else {
       const data = parse(goalFields, input);

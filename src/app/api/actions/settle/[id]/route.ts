@@ -34,7 +34,7 @@ export async function GET(request: Request, { params }: Context) {
       title: `Settle ${title}`,
       description: payment ? `$${settlement.amountUsd.toFixed(2)} · Fixed at $${payment.quoteUsd} per ${payment.symbol}, quoted ${payment.quotedAt}. ${currentPrice} Confirm recipient and amount in your wallet.` : `${currentPrice} Open SOUP to choose a token and prepare a payment.`,
       label,
-      disabled: !payment || payment.status !== "PENDING",
+      disabled: !payment || payment.status !== "PENDING" || Boolean(payment.demoOnly),
       links: { actions: [{ type: "transaction", label, href: `/api/actions/settle/${encodeURIComponent(id)}` }] },
     } satisfies ActionGetResponse;
     return Response.json(metadata, { headers });
@@ -54,7 +54,7 @@ export async function POST(request: Request, { params }: Context) {
     if (!PublicKey.isOnCurve(payer.toBytes())) return Response.json({ error: "Account must be a signing wallet." }, { status: 400, headers });
     const { id } = await params;
     const settlement = await withStore((circles) => findPayment(circles, id).settlement);
-    if (!settlement.payment || settlement.payment.status !== "PENDING") throw new PaymentError("Prepare a pending payment in SOUP first.", 409);
+    if (!settlement.payment || settlement.payment.status !== "PENDING" || settlement.payment.demoOnly) throw new PaymentError("Prepare a live pending payment in SOUP first.", 409);
     const { blockhash } = await rpcConnection().getLatestBlockhash("confirmed");
     const transaction = buildTransfer(settlement, payer, blockhash);
     return Response.json({ transaction: transaction.serialize({ requireAllSignatures: false, verifySignatures: false }).toString("base64"), message: "Review and sign this SOUP settlement." }, { headers });

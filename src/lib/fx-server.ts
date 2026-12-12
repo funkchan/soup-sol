@@ -1,21 +1,26 @@
-import { assessLiquidity, poolsResponseSchema, priceResponseSchema, tokens, tokenSymbolSchema } from "@/lib/coingecko";
+import { assessLiquidity, poolsResponseSchema, priceResponseSchema, tokens, tokenSymbolSchema, type CoinGeckoPlan } from "@/lib/coingecko";
 import { PublicKey } from "@solana/web3.js";
 import { z } from "zod";
 
+let detectedPlan: CoinGeckoPlan | undefined;
+let detectedKey: string | undefined;
+
 async function fetchCoinGecko(path: string, key: string): Promise<Response> {
-  const options = { cache: "no-store" as const, signal: AbortSignal.timeout(10000) };
-  const response = await fetch(`https://api.coingecko.com/api/v3/${path}`, {
-    ...options,
-    headers: { "x-cg-demo-api-key": key },
-  });
-  if (response.status !== 400) return response;
-  const body: unknown = await response.clone().json().catch(() => null);
-  if (!body || typeof body !== "object" || !("error_code" in body) || body.error_code !== 10010) return response;
-  return fetch(`https://pro-api.coingecko.com/api/v3/${path}`, {
+  const configured = process.env.COINGECKO_PLAN;
+  if (configured && configured !== "pro" && configured !== "demo" && configured !== "auto") throw new Error("COINGECKO_PLAN must be pro, demo, or auto.");
+  if (detectedKey !== key) { detectedPlan = undefined; detectedKey = key; }
+  const plan = configured === "pro" || configured === "demo" ? configured : detectedPlan ?? "demo";
+  const fetchPlan = (selected: CoinGeckoPlan) => fetch(`https://${selected === "pro" ? "pro-api" : "api"}.coingecko.com/api/v3/${path}`, {
     cache: "no-store",
     signal: AbortSignal.timeout(10000),
-    headers: { "x-cg-pro-api-key": key },
+    headers: { [selected === "pro" ? "x-cg-pro-api-key" : "x-cg-demo-api-key"]: key },
   });
+  const response = await fetchPlan(plan);
+  if (plan === "pro" || configured === "demo" || response.status !== 400) return response;
+  const body: unknown = await response.clone().json().catch(() => null);
+  if (!body || typeof body !== "object" || !("error_code" in body) || body.error_code !== 10010) return response;
+  detectedPlan = "pro";
+  return fetchPlan("pro");
 }
 
 export async function getQuoteResponse(search: URLSearchParams) {

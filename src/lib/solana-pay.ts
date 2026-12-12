@@ -1,7 +1,7 @@
 import { PublicKey } from "@solana/web3.js";
 import type { Settlement } from "./schema";
 
-export function createSolanaPayUrl(settlement: Settlement, message: string): string {
+export function createSolanaPayUrl(settlement: Settlement): string {
   const payment = settlement.payment;
   if (!payment) throw new Error("Payment has not been prepared.");
   const recipient = new PublicKey(settlement.recipient);
@@ -9,7 +9,6 @@ export function createSolanaPayUrl(settlement: Settlement, message: string): str
   if (payment.mint) params.set("spl-token", payment.mint);
   params.set("reference", payment.reference);
   params.set("label", "SOUP");
-  params.set("message", message);
   return `solana:${recipient.toBase58()}?${params.toString()}`;
 }
 

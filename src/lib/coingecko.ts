@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+export type CoinGeckoPlan = "demo" | "pro";
+
 export const tokens = {
   SOL: { id: "solana", mint: "So11111111111111111111111111111111111111112", decimals: 9, name: "Solana" },
   USDC: { id: "usd-coin", mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", decimals: 6, name: "USD Coin" },

@@ -1,17 +1,21 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { Circle, Goal, Member, Split } from "@/lib/schema";
 
 type Kind = "circle" | "members" | "goals" | "splits";
 type Item = Circle | Member | Goal | Split;
 type Field = { key: string; label: string; type?: string; options?: { value: string; label: string }[] };
 
-export function CircleEditor({ circle, onChange, onClose }: { circle: Circle; onChange: (circles: Circle[]) => void; onClose: () => void }) {
-  const [kind, setKind] = useState<Kind>("circle");
-  const [selected, setSelected] = useState(circle.id);
+export function CircleEditor({ circle, onChange, onClose, memberId }: { circle: Circle; onChange: (circles: Circle[]) => void; onClose: () => void; memberId?: string }) {
+  const [kind, setKind] = useState<Kind>(memberId ? "members" : "circle");
+  const [selected, setSelected] = useState(memberId ?? circle.id);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => { dialog.current?.showModal(); }, []);
+  useEffect(() => { setConfirmDelete(false); }, [kind, selected]);
   const entries: Item[] = kind === "circle" ? [circle] : circle[kind];
   const current = entries.find((item) => item.id === selected);
   const people = circle.members.map((person) => ({ value: person.id, label: person.name }));
@@ -54,7 +58,7 @@ export function CircleEditor({ circle, onChange, onClose }: { circle: Circle; on
     } finally { setBusy(false); }
   }
 
-  return <div className="modal-backdrop"><section className="modal" role="dialog" aria-modal="true" aria-labelledby="editor-title">
+  return <dialog ref={dialog} className="modal native-modal" aria-labelledby="editor-title" onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); onClose(); } }} onCancel={(event) => { event.preventDefault(); onClose(); }}>
     <div className="modal-head"><h2 id="editor-title">Manage your circle</h2><button className="icon-button" onClick={onClose} aria-label="Close editor">×</button></div>
     <label className="editor-label">What to manage<select value={kind} onChange={(event) => { const next = event.target.value as Kind; setKind(next); setSelected(next === "circle" ? circle.id : ""); setError(""); }}>
       <option value="circle">Circles</option><option value="members">Members</option><option value="goals">Pots</option><option value="splits">Splits</option>
@@ -65,7 +69,8 @@ export function CircleEditor({ circle, onChange, onClose }: { circle: Circle; on
       {kind === "goals" && <fieldset className="editor-label"><legend>Contributors</legend>{people.map((person) => <label key={person.value}><input type="checkbox" name="contributors" value={person.value} defaultChecked={current ? (current as Goal).contributors.includes(person.value) : false} /> {person.label} </label>)}</fieldset>}
       {kind === "circle" && !current && <><label className="editor-label">First member name<input name="memberName" required /></label><label className="editor-label">Initials<input name="memberInitials" required /></label><label className="editor-label">First member Solana wallet<input name="memberWallet" required /></label></>}
       {error && <p className="error-text" role="alert">{error}</p>}
-      <div className="editor-actions"><button className="settle-button" disabled={busy} type="submit">{current ? "Save changes" : "Create"}</button>{current && <button className="settle-button" disabled={busy} type="button" onClick={() => { if (window.confirm("Delete this item?")) void mutate("DELETE"); }}>Delete</button>}</div>
+      <div className="editor-actions"><button className="settle-button" disabled={busy} type="submit">{current ? "Save changes" : "Create"}</button>{current && !confirmDelete && <button className="settle-button" disabled={busy} type="button" onClick={() => setConfirmDelete(true)}>Delete</button>}</div>
+      {confirmDelete && <div role="alert"><p>Delete this item?</p><div className="editor-actions"><button type="button" className="settle-button" disabled={busy} onClick={() => { setConfirmDelete(false); void mutate("DELETE"); }}>Yes, delete</button><button type="button" className="settle-button" onClick={() => setConfirmDelete(false)}>Cancel</button></div></div>}
     </form>
-  </section></div>;
+  </dialog>;
 }

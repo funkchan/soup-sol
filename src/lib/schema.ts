@@ -16,6 +16,7 @@ export type Goal = {
   color: "peach" | "yellow" | "sage";
   contributors: string[];
   due: string;
+  demoSavedUsd?: number;
 };
 
 export type Split = {
@@ -35,6 +36,7 @@ export type Settlement = {
   splitId: string;
   recipient: string;
   amountUsd: number;
+  goalId?: string;
   payment?: Payment;
 };
 
@@ -47,6 +49,10 @@ export type Payment = {
   quoteUsd: number;
   quotedAt: string;
   autoShielded: boolean;
+  shieldedFrom?: string;
+  demoOnly?: boolean;
+  guard?: "SAFE" | "CAUTION";
+  simulatedQuote?: boolean;
   status: "PENDING" | "PAID" | "DEMO";
   signature?: string;
   solscanUrl?: string;
@@ -64,12 +70,24 @@ export type Circle = {
 
 export type Group = Circle;
 
-// Public example addresses only. Replace these with verified member wallets before accepting payments.
+// Public-only example addresses. Their private keys are not retained; never send funds to them.
+export const demoWallets = [
+  "AQzSjXHygbwAAXRwmtdfdEVqB9nTrhf1eAom3r8KRC7",
+  "BCUFg7FYjKdRYQoq1vRaYnvzMeVycAXmo1wCqWEtHVgm",
+  "DUEmzDUYEokF8mzZrodQo4hVp6fbo8NYCdare1q67heN",
+  "AfxJotH1JjzNbqQAEe8xKS4dw8iy7wTEF3cr2PPzuaL7",
+];
+export const legacyDemoWallets = [
+  "11111111111111111111111111111111",
+  "Vote111111111111111111111111111111111111111",
+  "Stake11111111111111111111111111111111111111",
+  "Config1111111111111111111111111111111111111",
+];
 const members: Member[] = [
-  { id: "you", name: "You", initials: "Y", color: "#e5aa83", wallet: "11111111111111111111111111111111" },
-  { id: "maya", name: "Maya", initials: "M", color: "#c5a5a1", wallet: "Vote111111111111111111111111111111111111111" },
-  { id: "jules", name: "Jules", initials: "J", color: "#b3c5a7", wallet: "Stake11111111111111111111111111111111111111" },
-  { id: "sam", name: "Sam", initials: "S", color: "#e8c77d", wallet: "Config1111111111111111111111111111111111111" },
+  { id: "you", name: "You", initials: "Y", color: "#e5aa83", wallet: demoWallets[0] },
+  { id: "maya", name: "Maya", initials: "M", color: "#c5a5a1", wallet: demoWallets[1] },
+  { id: "jules", name: "Jules", initials: "J", color: "#b3c5a7", wallet: demoWallets[2] },
+  { id: "sam", name: "Sam", initials: "S", color: "#e8c77d", wallet: demoWallets[3] },
 ];
 
 export const circles: Circle[] = [

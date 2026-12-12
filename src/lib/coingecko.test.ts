@@ -1,6 +1,12 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { assessLiquidity } from "./coingecko";
+import { PublicKey } from "@solana/web3.js";
+import { demoWallets } from "./schema";
+
+test("seeded demo recipients are valid on-curve public keys", () => {
+  for (const address of demoWallets) assert.equal(PublicKey.isOnCurve(new PublicKey(address).toBytes()), true);
+});
 
 test("classifies threshold boundaries and absolute price movement", () => {
   assert.equal(assessLiquidity(["49999.99"], 0).guard, "BLOCKED");
