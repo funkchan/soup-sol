@@ -2,6 +2,32 @@
 
 SOUP (Save, Owe, Unite, Pay) is a standalone Next.js 15 App Router prototype for shared circle goals and expenses. It includes a responsive dashboard, token quote and liquidity checks, and Solana Pay / Blink settlements.
 
+## Live demo
+
+https://soup.selfhosters.me
+
+## How CoinGecko API is used
+
+SOUP calls CoinGecko server-side: `/simple/price` supplies USD quotes for SOL, USDC, JUP, BONK, and WIF, while Onchain token and token pools lookups support custom Solana mints. Pool liquidity and 24-hour price change inform the Liquidity Guard's blocked, caution, and safe results; missing data is marked unavailable. These checks are not a guarantee of liquidity or token safety.
+
+Set `COINGECKO_PLAN` to `demo` or `pro` to select a plan explicitly. In the default `auto` mode, SOUP starts with the Demo API and retries with the Pro API when CoinGecko identifies a Pro key, remembering the detected plan for that key.
+
+## How Solana is used
+
+SOUP creates fixed-amount Solana Pay requests with a unique reference. Solana Actions/Blinks use `/actions.json` and `/api/actions/settle/[id]` to provide an unsigned transaction for a wallet to sign. Mainnet RPC verifies the finalized transfer by reference and recipient balance increase.
+
+## Screenshots
+
+![SOUP desktop dashboard](docs/screenshots/desktop.png)
+Desktop dashboard.
+
+![Full SOUP desktop dashboard](docs/screenshots/desktop-full.png)
+Full desktop dashboard.
+
+<img src="docs/screenshots/mobile.png" alt="SOUP mobile dashboard" width="320">
+
+Mobile dashboard.
+
 ## Get started
 
 Requires Node.js 20.9 or newer.
@@ -25,6 +51,14 @@ npm run typecheck
 npm test
 npm run build
 ```
+
+For a standalone production run, supply the configuration above as environment variables, then run:
+
+```sh
+npm run build && node .next/standalone/server.js
+```
+
+The build copies static assets into the standalone output. The standalone server does not read the project's `.env.local`; export its settings in the server's environment instead.
 
 ## Docker
 

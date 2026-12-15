@@ -121,7 +121,13 @@ h1 em, .settled { color: #85422e; }
 .guard-caution { background: #f7e3b0; color: #6b4a12; }
 .guard-blocked { background: #f4d1c2; color: #7a2e19; }
 .guard-unavailable { background: #e9e7df; color: #4a4d43; }
-.guard-content { min-width: 0; width: 100%; }
+.guard-content { min-width: 0; width: 100%; overflow-wrap: anywhere; }
+.how-it-works { margin-bottom: 16px; padding: 16px 18px; border: 1px solid #eae8dd; border-radius: 12px; background: #fffefa; }
+.how-it-works-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.how-it-works h2 { font: bold 18px var(--font-fraunces), serif; }
+.how-it-works .icon-button { flex: 0 0 34px; }
+.how-it-works ol { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 28px; margin: 8px 0 0; padding-left: 20px; color: #4a4d43; font-size: 13px; line-height: 1.5; }
+.guide-storage-error { margin: 0 0 16px; color: #7a2e19; font-size: 13px; }
 .guard-heading, .gauge-label { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .guard-heading strong, .guard-pill { font-size: 13px; font-weight: 800; }
 .guard-pill, .guard-chip { padding: 4px 8px; border: 1px solid currentColor; border-radius: 30px; }
@@ -144,6 +150,7 @@ h1 em, .settled { color: #85422e; }
 .guard-chip { display: inline-block; margin-top: 8px; font-size: 12px; }
 .pay-preview code { font-size: 12px; }
 @media (max-width: 650px) {
+  .how-it-works ol { grid-template-columns: 1fr; gap: 6px; }
   .topbar { gap: 8px; }
   .mobile-brand { display: flex; align-items: center; gap: 8px; margin-top: 14px; color: #3e4437; font: bold 25px var(--font-fraunces), serif; letter-spacing: -1px; }
   .circle-bar { align-items: flex-start; }
