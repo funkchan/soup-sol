@@ -20,7 +20,17 @@ const isValidWallet = (wallet: string) => {
   try { const key = new PublicKey(wallet); return key.toBase58() === wallet && PublicKey.isOnCurve(key.toBytes()); } catch { return false; }
 };
 
-function Guard({ quote, loading }: { quote: FxQuote | null; loading: boolean }) {
+function guardMessage(state: FxQuote["guard"], symbol: string, simulated = false) {
+  if (simulated) return "This demo quote has no live liquidity check.";
+  switch (state) {
+    case "SAFE": return `Plenty of liquidity: paying with ${symbol} may work normally, but is not guaranteed.`;
+    case "CAUTION": return `Use caution with ${symbol}: liquidity is limited or the price has changed sharply.`;
+    case "BLOCKED": return `Not enough liquidity: paying with ${symbol} is blocked.`;
+    case "UNAVAILABLE": return `Liquidity information for ${symbol} is unavailable.`;
+  }
+}
+
+function Guard({ quote, loading, simulated }: { quote: FxQuote | null; loading: boolean; simulated: boolean }) {
   const state = quote?.guard ?? "UNAVAILABLE";
   const Icon = state === "SAFE" ? ShieldCheck : state === "BLOCKED" ? ShieldOff : state === "CAUTION" ? TriangleAlert : CircleHelp;
   const depth = quote?.liquidityUsd;
@@ -28,6 +38,7 @@ function Guard({ quote, loading }: { quote: FxQuote | null; loading: boolean }) 
   return <div className={`guard-box guard-${state.toLowerCase()}`}>
     <Icon size={20} aria-hidden="true" /><div className="guard-content">
       <div className="guard-heading"><strong>Liquidity Guard</strong><span className="guard-pill">{loading ? "CHECKING" : state}</span></div>
+      <p aria-live="polite">{loading ? "Checking liquidity…" : quote ? guardMessage(state, quote.symbol, simulated) : "Liquidity information is unavailable."}</p>
       <div className="gauge-label"><span>Pool depth</span><strong>{depth == null ? "Unavailable" : compactMoney(depth)}</strong></div>
       <div className="gauge depth-gauge"><i style={{ width: `${Math.min(100, (depth ?? 0) / 250000 * 100)}%` }} /></div><div className="gauge-label"><span>$50k</span><span>$250k</span></div>
       <div className="gauge-label"><span>24h change</span><strong>{swing == null ? "Unavailable" : `${swing.toFixed(2)}%`}</strong></div>
@@ -221,7 +232,7 @@ function SettlementModal({ circle, split, settlement, onClose, onUpdated, onMana
         <div className="quote-line" aria-live="polite">
           {loading ? "Fetching a fresh quote…" : shielded ? <><span>{quote?.symbol} ✕ → USDC ✓</span><strong>{shieldAmount ? `${shieldAmount} USDC` : "Checking USDC…"}</strong></> : quote && amount ? <><span>{simulatedQuote ? "Demo quote · not live" : "Estimated amount"}</span><strong>{amount} {quote.symbol}</strong></> : null}
         </div>
-        <Guard quote={quote} loading={loading} />
+        <Guard quote={quote} loading={loading} simulated={simulatedQuote} />
         <label className="shield-note"><LockKeyhole size={15} /><input type="checkbox" checked={autoShield} onChange={(event) => setAutoShield(event.target.checked)} /><span><strong>USDC auto-shield</strong> · Use USDC if the selected token is blocked. No swap is performed.</span></label>
         <button className="settle-button primary-button" disabled={!validWallet || busy || loading || !quote || (shielded ? !shieldQuote || !["SAFE", "CAUTION"].includes(shieldQuote.guard) : !simulatedQuote && !["SAFE", "CAUTION"].includes(quote.guard))} onClick={() => void prepare()}>{shielded ? "Shield to USDC & create request" : "Create payment request"}</button>
         </>}
@@ -245,6 +256,7 @@ function SettlementModal({ circle, split, settlement, onClose, onUpdated, onMana
             <strong>Solana Pay</strong>
             <p>{payment.demoOnly ? "Simulation only. There is no payment QR." : "Scan with a Solana Pay wallet. Verify the destination before signing."}</p>
             <span className={`guard-chip guard-${(payment.guard ?? "UNAVAILABLE").toLowerCase()}`}>Liquidity Guard · {payment.guard ?? "UNAVAILABLE"}</span>
+            <p>{guardMessage(payment.guard ?? "UNAVAILABLE", payment.symbol, payment.simulatedQuote)}</p>
             {!payment.demoOnly && actionUrl && <div className="editor-actions"><button className="settle-button" onClick={() => { void navigator.clipboard.writeText(blinkUrl).then(() => setNotice("Blink copied."), () => setError("Could not copy Blink.")); }}>Copy Blink</button><a className="settle-button" href={blinkUrl} target="_blank" rel="noopener noreferrer">Open Blink <ExternalLink size={13} /></a></div>}
           </div>
         </div>
@@ -264,8 +276,21 @@ export default function Home() {
   const [editing, setEditing] = useState(false);
   const [editMember, setEditMember] = useState<string>();
   const [pitchGoal, setPitchGoal] = useState<Goal | null>(null);
+  const [showGuide, setShowGuide] = useState(false);
+  const [guideStorageError, setGuideStorageError] = useState(false);
   const circle = circles.find((item) => item.id === circleId) ?? circles[0];
   const acceptServerLoad = useRef(true);
+  useEffect(() => {
+    try { setShowGuide(window.localStorage.getItem("soup-guide-dismissed") !== "true"); }
+    catch { setShowGuide(true); setGuideStorageError(true); }
+  }, []);
+
+  function dismissGuide() {
+    try { window.localStorage.setItem("soup-guide-dismissed", "true"); }
+    catch { setGuideStorageError(true); }
+    setShowGuide(false);
+  }
+
   useEffect(() => {
     const controller = new AbortController();
     async function loadCircles() {
@@ -325,6 +350,16 @@ export default function Home() {
             <div><div className="overline"><Sparkles size={14} /> YOUR SHARED SPACE</div><h1>Good things are<br /><em>better shared.</em></h1><p className="intro">A little place for shared dreams.</p></div>
             <div className="welcome-art" aria-hidden="true"><span className="art-sparkle one">✳</span><span className="art-sparkle two">✴</span><div className="steam">⌇ &nbsp;⌇ &nbsp;⌇</div><div className="pot"><span>♥</span></div><div className="pot-shadow" /></div>
           </div>
+
+          {showGuide && <section className="how-it-works" aria-labelledby="how-it-works-title">
+            <div className="how-it-works-heading"><h2 id="how-it-works-title">How SOUP works</h2><button className="icon-button" onClick={dismissGuide} aria-label="Dismiss How SOUP works"><X size={18} aria-hidden="true" /></button></div>
+            <ol>
+              <li>Pick a shared pot or expense.</li>
+              <li>Pitch in or settle up with whatever token you hold.</li>
+              <li>Pay by QR code or Blink link, and SOUP checks the payment on Solana.</li>
+            </ol>
+          </section>}
+          {guideStorageError && <p className="guide-storage-error" role="status">Your browser could not save this preference, so the guide may appear again.</p>}
 
           <div className="circle-bar">
             <div className="circle-title"><div className="circle-icon">{circle.emoji}</div><div><span className="eyebrow">GATHERED AROUND</span><div className="circle-select-wrap"><select aria-label="Switch circle" value={circleId} onChange={(event) => { setCircleId(event.target.value); setActiveSplit(null); }}>{circles.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select><ChevronDown size={17} /></div><p>{circle.description}</p></div></div>
