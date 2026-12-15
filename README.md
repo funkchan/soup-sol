@@ -26,6 +26,21 @@ npm test
 npm run build
 ```
 
+## Docker
+
+```sh
+docker build -t soup-sol .
+docker run -p 127.0.0.1:3000:3000 --init --restart unless-stopped --env-file .env.local soup-sol
+```
+
+Set `SOUP_SESSION_SECRET` in `.env.local` to a secret of at least 32 characters, and set `SOUP_PUBLIC_ORIGIN=https://soup.selfhosters.me` for this deployment. `SOUP_TRUSTED_IP_HEADER` defaults to `cf-connecting-ip`; change it only to a header supplied by your trusted proxy.
+
+Docker's `--env-file` does not strip quotes or an `export` prefix; use unquoted `KEY=value` lines. Set `SOUP_DATA_DIR=/data` in the env file, or omit it, so it does not override the container default with an empty value.
+
+Never expose port 3000 publicly: the app trusts `cf-connecting-ip` behind Cloudflare Tunnel, and direct access would allow clients to spoof rate-limit addresses. Only expose the app through a trusted proxy that overwrites this header.
+
+The per-visitor store keeps up to 200 sessions, expiring after 24 hours of inactivity. It uses `/data` in the container by default; mount a named volume or host directory there to persist it across container replacement. Host bind mounts and Kubernetes volumes must be writable by `USER node` (UID/GID 1000): use `chown 1000:1000` on the mounted directory, or `fsGroup: 1000` in Kubernetes, to avoid `EACCES`. The prototype's security limitations below still apply.
+
 ## What's here
 
 - Each browser gets its own demo. The seed in `src/lib/schema.ts` is never written back, and a missing visitor context cannot fall through to a shared `soup-store.json` outside the unit-test runner. Reads without a valid cookie return that clean seed and do not create a session. The first write sets an HMAC-signed cookie (`soup_session`, or `__Host-soup_session` when `Secure`) with `HttpOnly`, `SameSite=Lax`, `Path=/`, and `Secure` on HTTPS, when `x-forwarded-proto` is `https`, or when `SOUP_PUBLIC_ORIGIN` is `https://`. HTTPS requests accept only `__Host-soup_session`, so a sibling site cannot plant a plain `soup_session` cookie. Writes persist only under `SOUP_DATA_DIR/sessions` (default `.data/sessions`), up to 256 KiB per visitor. Idle sessions expire after 24 hours. At most 200 are kept; a full table drops the least recently used, and sessions that never finished a write go first. New sessions are limited to about 8 a minute per IP and 80 a minute overall. That overall cap slows a flood of distinct addresses; a busy shared network can hit it, and `SOUP_BIND_GLOBAL_LIMIT` can be raised when many judges arrive together. Mutating routes allow about 60 writes a minute per IP. An oversize demo write returns HTTP 413. Solana Action routes allow about 120 requests a minute per IP and do not refresh or evict sessions. Rate limits use `SOUP_TRUSTED_IP_HEADER` (default `cf-connecting-ip`). The app must be reachable only through Cloudflare Tunnel or another proxy that sets that header and ignores client-supplied copies; otherwise a caller can pick their own rate-limit bucket. If the trusted header is absent, the client address is the `X-Forwarded-For` entry `SOUP_TRUSTED_PROXY_HOPS` places left of the rightmost (default `0`, the address appended by the nearest proxy). IPv6 addresses, including dotted IPv4 tails such as `64:ff9b::1.2.3.4`, share a `/64`. Requests with no client address are limited per existing session, and cookieless requests share one anonymous bucket. A Blink link is `/api/actions/settle/<id>?k=<session>.<mac>`, so a wallet can load that visitor's payment without the cookie. `GET /api/health`, `GET /api/fx`, and `GET /actions.json` stay stateless. Invalid session files are quarantined as `.bak` files and removed with the session; stale `.tmp` files are swept on startup. Use **Manage** to create, edit, or delete circles, members, pots, and splits. Deleting a member requires first reassigning their splits. A split, its payer's wallet, and its circle cannot be deleted or financially edited once a payment request exists. Stores are local to one Node process (or an ephemeral Kubernetes `emptyDir`) and are not suitable for multiple server processes or serverless deployments.
