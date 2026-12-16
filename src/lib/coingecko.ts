@@ -21,6 +21,7 @@ export type FxQuote = {
   change24h: number | null;
   guard: "SAFE" | "CAUTION" | "BLOCKED" | "UNAVAILABLE";
   updatedAt: string;
+  stale?: boolean;
 };
 
 export const priceResponseSchema = z.record(z.string(), z.object({ usd: z.number().positive(), usd_24h_change: z.number().nullable().optional() }));

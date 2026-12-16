@@ -12,7 +12,7 @@ import { GET as getHealth } from "../app/api/health/route";
 import { circles as seedCircles } from "./schema";
 import { sessionIsBusy, sessionStorePath, withStore } from "./store";
 import { visitorContext } from "./visitor-context";
-import { issueSessionToken, MAX_VISITOR_SESSIONS, normalizeClientIp, SESSION_COOKIE, setSessionSeen, verifySessionToken, VISITOR_TTL_MS } from "./visitor";
+import { actionPathFor, issueSessionToken, MAX_VISITOR_SESSIONS, normalizeClientIp, SESSION_COOKIE, setSessionSeen, verifySessionToken, VISITOR_TTL_MS } from "./visitor";
 
 const circleContext = { params: Promise.resolve({ id: "sunday-table" }) };
 const splitContext = { params: Promise.resolve({ id: "sunday-table", path: ["splits", "groceries"] }) };
@@ -208,7 +208,7 @@ describe("per-visitor demo stores", { concurrency: false }, () => {
     }
   });
 
-  test("session cap evicts the least recently used store and idle sessions expire", async () => {
+  test("session cap refuses active sessions and evicts written sessions only after an hour idle", async () => {
     await useDataDir();
     process.env.SOUP_MAX_SESSIONS = "2";
     try {
@@ -221,22 +221,49 @@ describe("per-visitor demo stores", { concurrency: false }, () => {
       const now = Date.now();
       await setSessionSeen(sessionId(cookieA), now);
       await setSessionSeen(sessionId(cookieB), now - 10_000);
+      const refused = await rename("Gamma");
+      assert.equal(refused.status, 503);
+      assert.equal((await refused.json()).error, "Demo is busy, please try again later.");
+      assert.equal(JSON.parse(await readFile(sessionStorePath(sessionId(cookieA)), "utf8"))[0].name, "Alpha");
+      assert.equal(JSON.parse(await readFile(sessionStorePath(sessionId(cookieB)), "utf8"))[0].name, "Beta");
+
+      await setSessionSeen(sessionId(cookieB), Date.now() - 60 * 60 * 1000 - 1);
       const gamma = await rename("Gamma");
       const cookieC = cookieHeader(gamma);
+      assert.equal(gamma.status, 200);
       await assert.rejects(access(sessionStorePath(sessionId(cookieB))));
       assert.equal(JSON.parse(await readFile(sessionStorePath(sessionId(cookieA)), "utf8"))[0].name, "Alpha");
       assert.equal(JSON.parse(await readFile(sessionStorePath(sessionId(cookieC)), "utf8"))[0].name, "Gamma");
       assert.deepEqual(await circleNames(cookieB), ["The Sunday Table", "Weekend Club"]);
-      assert.equal((await rename("Revived", cookieB)).status, 200);
-      assert.deepEqual(await circleNames(cookieB), ["Revived", "Weekend Club"]);
+      const stillBusy = await rename("Revived", cookieB);
+      assert.equal(stillBusy.status, 503);
       assert.deepEqual(await circleNames(cookieC), ["Gamma", "Weekend Club"]);
 
-      const expired = await rename("Old table");
-      const cookieOld = cookieHeader(expired);
-      await setSessionSeen(sessionId(cookieOld), Date.now() - VISITOR_TTL_MS - 1000);
-      await rename("Fresh table");
-      await assert.rejects(access(sessionStorePath(sessionId(cookieOld))));
-      assert.deepEqual(await circleNames(cookieOld), ["The Sunday Table", "Weekend Club"]);
+      await setSessionSeen(sessionId(cookieA), Date.now() - VISITOR_TTL_MS - 1000);
+      const fresh = await rename("Fresh table");
+      assert.equal(fresh.status, 200);
+      await assert.rejects(access(sessionStorePath(sessionId(cookieA))));
+      assert.deepEqual(await circleNames(cookieA), ["The Sunday Table", "Weekend Club"]);
+    } finally {
+      delete process.env.SOUP_MAX_SESSIONS;
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("session cap prefers evicting sessions that never wrote data", async () => {
+    await useDataDir();
+    process.env.SOUP_MAX_SESSIONS = "2";
+    try {
+      const alpha = await rename("Alpha");
+      const cookieA = cookieHeader(alpha);
+      const unwrittenId = "ab".repeat(16);
+      await setSessionSeen(unwrittenId, Date.now());
+      const beta = await rename("Beta");
+      assert.equal(beta.status, 200);
+      assert.equal(JSON.parse(await readFile(sessionStorePath(sessionId(cookieA)), "utf8"))[0].name, "Alpha");
+      const registry = JSON.parse(await readFile(path.join(process.env.SOUP_DATA_DIR!, "sessions", "registry.json"), "utf8")) as { seen: Record<string, number> };
+      assert.equal(registry.seen[unwrittenId], undefined);
+      assert.equal(JSON.parse(await readFile(sessionStorePath(sessionId(cookieHeader(beta))), "utf8"))[0].name, "Beta");
     } finally {
       delete process.env.SOUP_MAX_SESSIONS;
       await rm(directory, { recursive: true, force: true });
@@ -287,7 +314,7 @@ describe("per-visitor demo stores", { concurrency: false }, () => {
       const ownedBody = await owned.json();
       assert.match(ownedBody.title, /Secret bowl/);
       const href = ownedBody.links.actions[0].href as string;
-      assert.match(href, /^\/api\/actions\/settle\/groceries\?k=[0-9a-f]{32}\.[A-Za-z0-9_-]{43}$/);
+      assert.match(href, /^\/api\/actions\/settle\/groceries\?k=[0-9a-f]{32}\.\d{10}\.[A-Za-z0-9_-]{43}$/);
       const registryPath = path.join(directory, ".data", "sessions", "registry.json");
       const registryBefore = await readFile(registryPath, "utf8");
       const wallet = await getAction(new Request(`http://127.0.0.1:3000${href}`), context);
@@ -302,7 +329,17 @@ describe("per-visitor demo stores", { concurrency: false }, () => {
       assert.match((await stranger.json()).title, /Sunday dinner groceries/);
       const tampered = await getAction(new Request(`http://127.0.0.1:3000${href}x`), context);
       assert.equal(tampered.status, 404);
+      const currentKey = new URL(`http://127.0.0.1:3000${href}`).searchParams.get("k")!;
+      const [blinkId, , signature] = currentKey.split(".");
+      const legacyLink = await getAction(new Request(`http://127.0.0.1:3000/api/actions/settle/groceries?k=${blinkId}.${signature}`), context);
+      assert.equal(legacyLink.status, 404);
+      assert.match((await legacyLink.json()).message, /unavailable or expired/);
       process.env.SOUP_MAX_SESSIONS = "1";
+      const allSessions = JSON.parse(await readFile(registryPath, "utf8")) as { seen: Record<string, number> };
+      const idleSince = Date.now() - 60 * 60 * 1000 - 10_000;
+      for (const id of Object.keys(allSessions.seen)) {
+        await setSessionSeen(id, idleSince + (id === sessionId(ownerCookie) ? 0 : 1_000));
+      }
       await rename("Evictor");
       assert.equal((await getAction(new Request(`http://127.0.0.1:3000${href}`), context)).status, 404);
       assert.equal((await postAction(new Request(`http://127.0.0.1:3000${href}`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }), context)).status, 404);
@@ -374,11 +411,16 @@ describe("per-visitor demo stores", { concurrency: false }, () => {
       assert.equal(JSON.parse(await readFile(sessionStorePath(sessionId(cookieHeader(beta))), "utf8"))[0].name, "Stay B");
       process.env.SOUP_BIND_RATE_LIMIT = "1000";
       process.env.SOUP_MAX_SESSIONS = "1";
-      await rename("Newest");
+      const idleSince = Date.now() - 60 * 60 * 1000 - 1;
+      await setSessionSeen(sessionId(cookieHeader(alpha)), idleSince);
+      await setSessionSeen(sessionId(cookieHeader(beta)), idleSince);
+      const newest = cookieHeader(await rename("Newest"));
       await assert.rejects(access(sessionStorePath(sessionId(cookieHeader(alpha)))));
+      await setSessionSeen(sessionId(newest), Date.now() - 60 * 60 * 1000 - 1);
       const revived = await rename("Back", cookieHeader(alpha));
       assert.equal(revived.status, 200);
       assert.deepEqual(await circleNames(cookieHeader(revived)), ["Back", "Weekend Club"]);
+      await setSessionSeen(sessionId(cookieHeader(revived)), Date.now() - 60 * 60 * 1000 - 1);
       assert.notEqual((await circleNames(cookieHeader(await rename("Other person", undefined, { "cf-connecting-ip": "203.0.113.80" }))))[0], "Back");
     } finally {
       delete process.env.SOUP_MAX_SESSIONS;
@@ -434,6 +476,7 @@ describe("per-visitor demo stores", { concurrency: false }, () => {
       const sessions = path.dirname(sessionStorePath(id));
       assert.ok((await readdir(sessions)).some((name) => name.startsWith(`${id}.json.`) && name.endsWith(".bak")));
       process.env.SOUP_MAX_SESSIONS = "1";
+      await setSessionSeen(id, Date.now() - 60 * 60 * 1000 - 1);
       await rename("Replacement");
       assert.equal((await readdir(sessions)).some((name) => name.startsWith(id)), false);
 
@@ -455,12 +498,15 @@ describe("per-visitor demo stores", { concurrency: false }, () => {
       for (let i = 0; i < 50 && !sessionIsBusy(heldId); i++) await new Promise((resolve) => setTimeout(resolve, 5));
       assert.equal(sessionIsBusy(heldId), true);
       process.env.SOUP_MAX_SESSIONS = "1";
-      assert.equal((await rename("Intruder")).status, 200);
+      const intruder = await rename("Intruder");
+      assert.equal(intruder.status, 503);
+      assert.equal((await intruder.json()).error, "Demo is busy, please try again later.");
       assert.equal(JSON.parse(await readFile(sessionStorePath(heldId), "utf8"))[0].name, "Held");
       release();
       await running;
       assert.equal(JSON.parse(await readFile(sessionStorePath(heldId), "utf8"))[0].name, "Held open");
 
+      delete process.env.SOUP_MAX_SESSIONS;
       const concurrent = cookieHeader(await rename("First concurrent"));
       await Promise.all([rename("Left", concurrent), rename("Right", concurrent)]);
       const settled = (await circleNames(concurrent))[0];
@@ -525,9 +571,21 @@ describe("per-visitor demo stores", { concurrency: false }, () => {
       const context = { params: Promise.resolve({ id: "groceries" }) };
       const metadata = await getAction(call("http://127.0.0.1:3000/api/actions/settle/groceries", cookieHeader(owner)), context);
       const href = (await metadata.json()).links.actions[0].href as string;
-      const mac = new URL(`http://127.0.0.1:3000${href}`).searchParams.get("k")!.split(".")[1];
-      assert.equal((await getAction(new Request(`http://127.0.0.1:3000/api/actions/settle/groceries?k=${mac}`), context)).status, 404);
+      const currentKey = new URL(`http://127.0.0.1:3000${href}`).searchParams.get("k")!;
+      const [keyId, , keyMac] = currentKey.split(".");
+      assert.equal((await getAction(new Request(`http://127.0.0.1:3000/api/actions/settle/groceries?k=${keyId}.${keyMac}`), context)).status, 404);
       const id = sessionId(cookieHeader(owner));
+      const originalNow = Date.now;
+      try {
+        Date.now = () => originalNow() - 2 * 60 * 60 * 1000;
+        const expiredPath = actionPathFor({ kind: "session", id }, "groceries");
+        Date.now = originalNow;
+        const expiredLink = await getAction(new Request(`http://127.0.0.1:3000${expiredPath}`), context);
+        assert.equal(expiredLink.status, 404);
+        assert.match((await expiredLink.json()).message, /unavailable or expired/);
+      } finally {
+        Date.now = originalNow;
+      }
       await setSessionSeen(id, Date.now() - VISITOR_TTL_MS - 1000);
       assert.equal((await getAction(new Request(`http://127.0.0.1:3000${href}`), context)).status, 404);
       assert.equal(JSON.parse(await readFile(sessionStorePath(id), "utf8"))[0].splits[0].name, "Secret bowl");

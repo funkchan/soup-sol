@@ -47,7 +47,7 @@ async function quote(search: URLSearchParams): Promise<FxQuote> {
   const parsed = z.object({
     symbol: z.string().min(1).max(64), decimals: z.number().int().min(0).max(18).optional(),
     usd: z.number().positive(), change24h: z.number().nullable(), liquidityUsd: z.number().nullable(),
-    guard: z.enum(["SAFE", "CAUTION", "BLOCKED", "UNAVAILABLE"]), updatedAt: z.string(),
+    guard: z.enum(["SAFE", "CAUTION", "BLOCKED", "UNAVAILABLE"]), updatedAt: z.string(), stale: z.boolean().optional(),
   }).safeParse(result);
   if (!parsed.success) throw new PaymentError("CoinGecko returned an invalid quote.", 502);
   return parsed.data;

@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 import { tokens, type FxQuote, type TokenSymbol } from "@/lib/coingecko";
+import { apiError, friendlyError } from "@/lib/client-errors";
 import { createSolanaPayUrl } from "@/lib/solana-pay";
 import { circles as sampleCircles, demoWallets, legacyDemoWallets, type Circle, type Settlement, type Split, type Goal } from "@/lib/schema";
 import { CircleEditor } from "./circle-editor";
@@ -28,6 +29,16 @@ function guardMessage(state: FxQuote["guard"], symbol: string, simulated = false
     case "BLOCKED": return `Not enough liquidity: paying with ${symbol} is blocked.`;
     case "UNAVAILABLE": return `Liquidity information for ${symbol} is unavailable.`;
   }
+}
+
+function restoreFocus(trigger: HTMLButtonElement | null, key?: string) {
+  window.setTimeout(() => {
+    const fallback = key
+      ? [...document.querySelectorAll<HTMLButtonElement>("[data-focus-trigger]")].find((button) => button.dataset.focusTrigger === key)
+      : null;
+    const target = trigger?.isConnected ? trigger : fallback;
+    target?.focus();
+  }, 0);
 }
 
 function Guard({ quote, loading, simulated }: { quote: FxQuote | null; loading: boolean; simulated: boolean }) {
@@ -61,20 +72,22 @@ function Avatars({ circle, ids, small = false }: { circle: Circle; ids: string[]
 
 function PitchIn({ circle, goal, onClose, onCreated }: { circle: Circle; goal: Goal; onClose: () => void; onCreated: (circles: Circle[], splitId: string) => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const errorMessage = useRef<HTMLParagraphElement>(null);
   const [amount, setAmount] = useState("");
   const [custodian, setCustodian] = useState(circle.members[0]?.id ?? "");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => { dialog.current?.showModal(); }, []);
+  useEffect(() => { if (error) errorMessage.current?.focus(); }, [error]);
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     setBusy(true); setError("");
     try {
       const response = await fetch(`/api/circles/${encodeURIComponent(circle.id)}/pots/${encodeURIComponent(goal.id)}/contributions`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ memberId: custodian, amountUsd: Number(amount) }) });
-      const data = await response.json() as { circles?: Circle[]; splitId?: string; error?: string };
-      if (!response.ok || !data.circles || !data.splitId) throw new Error(data.error ?? "Could not create contribution.");
+      const data = await response.json().catch(() => null) as { circles?: Circle[]; splitId?: string; error?: string } | null;
+      if (!response.ok || !data?.circles || !data.splitId) throw new Error(apiError(response, data?.error, "Could not create contribution."));
       onCreated(data.circles, data.splitId);
-    } catch (err) { setError(err instanceof Error ? err.message : "Could not create contribution."); }
+    } catch (err) { setError(friendlyError(err, "Could not create contribution.")); }
     finally { setBusy(false); }
   }
   return <dialog ref={dialog} className="modal native-modal" onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); onClose(); } }} onCancel={(event) => { event.preventDefault(); onClose(); }} aria-labelledby="pitch-title">
@@ -83,13 +96,13 @@ function PitchIn({ circle, goal, onClose, onCreated }: { circle: Circle; goal: G
     <form onSubmit={(event) => void submit(event)}>
       <div className="editor-label"><label htmlFor="pitch-custodian">Custodian</label><select id="pitch-custodian" value={custodian} onChange={(event) => setCustodian(event.target.value)}>{circle.members.map((member) => <option key={member.id} value={member.id}>{member.name}</option>)}</select></div>
       <div className="editor-label"><label htmlFor="pitch-amount">Contribution (USD)</label><input id="pitch-amount" type="number" min="0.01" step="0.01" placeholder="25.00" value={amount} onChange={(event) => setAmount(event.target.value)} required /></div>
-      {error && <p className="error-text" role="alert">{error}</p>}
+      {error && <p ref={errorMessage} className="error-text" role="alert" tabIndex={-1}>{error}</p>}
       <div className="editor-actions"><button className="settle-button primary-button" disabled={busy}>Continue to settlement</button></div>
     </form>
   </dialog>;
 }
 
-function SettlementModal({ circle, split, settlement, onClose, onUpdated, onManageMember }: { circle: Circle; split: Split; settlement: Settlement; onClose: () => void; onUpdated: () => Promise<void>; onManageMember: (id: string) => void }) {
+function SettlementModal({ circle, split, settlement, onClose, onUpdated, onManageMember }: { circle: Circle; split: Split; settlement: Settlement; onClose: () => void; onUpdated: () => Promise<void>; onManageMember: (id: string, trigger: HTMLButtonElement) => void }) {
   const [symbol, setSymbol] = useState<TokenSymbol | "CUSTOM">("USDC");
   const [mint, setMint] = useState("");
   const [quote, setQuote] = useState<FxQuote | null>(null);
@@ -104,7 +117,10 @@ function SettlementModal({ circle, split, settlement, onClose, onUpdated, onMana
   const [shieldQuote, setShieldQuote] = useState<FxQuote | null>(null);
   const [simulatedQuote, setSimulatedQuote] = useState(false);
   const [actionPath, setActionPath] = useState("");
+  const [quoteRetry, setQuoteRetry] = useState(0);
+  const [canRetryQuote, setCanRetryQuote] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
+  const errorMessage = useRef<HTMLParagraphElement>(null);
   const payer = circle.members.find((member) => member.id === split.paidBy);
   const validWallet = isValidWallet(stored.recipient);
   const demoWallet = [...demoWallets, ...legacyDemoWallets].includes(stored.recipient);
@@ -113,17 +129,18 @@ function SettlementModal({ circle, split, settlement, onClose, onUpdated, onMana
     setOrigin(window.location.origin);
     dialog.current?.showModal();
   }, []);
+  useEffect(() => { if (error) errorMessage.current?.focus(); }, [error]);
 
   useEffect(() => {
     setActionPath("");
     const controller = new AbortController();
     fetch(`/api/settlements/${encodeURIComponent(settlement.id)}`, { signal: controller.signal }).then(async (response) => {
-      const data = await response.json() as { settlement?: Settlement; demoAllowed?: boolean; error?: string; actionPath?: string };
-      if (!response.ok || !data.settlement) throw new Error(data.error ?? "Could not load settlement.");
+      const data = await response.json().catch(() => null) as { settlement?: Settlement; demoAllowed?: boolean; error?: string; actionPath?: string } | null;
+      if (!response.ok || !data?.settlement) throw new Error(apiError(response, data?.error, "Could not load settlement."));
       setStored(data.settlement);
       setDemoAllowed(Boolean(data.demoAllowed));
       if (data.actionPath) setActionPath(data.actionPath);
-    }).catch((err: unknown) => { if (!controller.signal.aborted) setError(err instanceof Error ? err.message : "Could not load settlement."); });
+    }).catch((err: unknown) => { if (!controller.signal.aborted) setError(friendlyError(err, "Could not load settlement.")); });
     return () => controller.abort();
   }, [settlement.id]);
 
@@ -134,37 +151,52 @@ function SettlementModal({ circle, split, settlement, onClose, onUpdated, onMana
     setQuote(null);
     setSimulatedQuote(false);
     setError("");
+    setCanRetryQuote(false);
     async function load() {
       try {
         const query = symbol === "CUSTOM" ? `mint=${encodeURIComponent(mint.trim())}` : `token=${symbol}`;
         const response = await fetch(`/api/fx?${query}`, { signal: controller.signal });
-        const data = await response.json();
+        const data = await response.json().catch(() => null) as (FxQuote & { error?: string }) | null;
         if (response.status === 503 && demoWallet && symbol === "USDC") {
           setSimulatedQuote(true);
           setQuote({ symbol: "USDC", usd: 1, liquidityUsd: null, change24h: null, guard: "UNAVAILABLE", updatedAt: new Date().toISOString() });
           return;
         }
-        if (!response.ok) throw new Error(data.error || "Could not load a live quote.");
-        setQuote(data as FxQuote);
+        if (!response.ok || !data) {
+          setCanRetryQuote(response.status >= 500 || !data || data.error === "Internal error");
+          throw new Error(apiError(response, data?.error, "Could not load a live quote."));
+        }
+        setQuote(data);
       } catch (err) {
-        if (!controller.signal.aborted) setError(err instanceof Error ? err.message : "Could not load a live quote.");
+        if (!controller.signal.aborted) {
+          if (err instanceof TypeError) setCanRetryQuote(true);
+          setError(friendlyError(err, "Could not load a live quote."));
+        }
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
     }
     const timer = window.setTimeout(() => { void load(); }, symbol === "CUSTOM" ? 350 : 0);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [symbol, mint, stored.payment, demoWallet]);
+  }, [symbol, mint, stored.payment, demoWallet, quoteRetry]);
 
   useEffect(() => {
     setShieldQuote(null);
     if (stored.payment || quote?.guard !== "BLOCKED" || !autoShield) return;
     const controller = new AbortController();
     fetch("/api/fx?token=USDC", { signal: controller.signal }).then(async (response) => {
-      const data = await response.json() as FxQuote & { error?: string };
-      if (!response.ok) throw new Error(data.error ?? "Could not load USDC quote.");
+      const data = await response.json().catch(() => null) as (FxQuote & { error?: string }) | null;
+      if (!response.ok || !data) {
+        setCanRetryQuote(response.status >= 500 || !data || data.error === "Internal error");
+        throw new Error(apiError(response, data?.error, "Could not load USDC quote."));
+      }
       setShieldQuote(data);
-    }).catch((err: unknown) => { if (!controller.signal.aborted) setError(err instanceof Error ? err.message : "Could not load USDC quote."); });
+    }).catch((err: unknown) => {
+      if (!controller.signal.aborted) {
+        if (err instanceof TypeError) setCanRetryQuote(true);
+        setError(friendlyError(err, "Could not load USDC quote."));
+      }
+    });
     return () => controller.abort();
   }, [quote, autoShield, stored.payment]);
 
@@ -178,31 +210,31 @@ function SettlementModal({ circle, split, settlement, onClose, onUpdated, onMana
   const shieldAmount = shieldQuote ? (settlement.amountUsd / shieldQuote.usd).toFixed(tokens.USDC.decimals).replace(/(\.\d*?)0+$/, "$1").replace(/\.$/, "") : null;
 
   async function prepare() {
-    setBusy(true); setError(""); setNotice("");
+    setBusy(true); setError(""); setNotice(""); setCanRetryQuote(false);
     try {
       const response = await fetch(`/api/settlements/${encodeURIComponent(settlement.id)}`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(symbol === "CUSTOM" ? { mint: mint.trim(), autoShield } : { token: symbol, autoShield }),
       });
-      const data = await response.json() as { settlement?: Settlement; demoAllowed?: boolean; error?: string; actionPath?: string };
-      if (!response.ok || !data.settlement) throw new Error(data.error ?? "Could not prepare payment.");
+      const data = await response.json().catch(() => null) as { settlement?: Settlement; demoAllowed?: boolean; error?: string; actionPath?: string } | null;
+      if (!response.ok || !data?.settlement) throw new Error(apiError(response, data?.error, "Could not prepare payment."));
       setStored(data.settlement); setDemoAllowed(Boolean(data.demoAllowed));
       if (data.actionPath) setActionPath(data.actionPath);
       await onUpdated();
-    } catch (err) { setError(err instanceof Error ? err.message : "Could not prepare payment."); }
+    } catch (err) { setError(friendlyError(err, "Could not prepare payment.")); }
     finally { setBusy(false); }
   }
 
   async function verify(demo: boolean) {
-    setBusy(true); setError(""); setNotice("");
+    setBusy(true); setError(""); setNotice(""); setCanRetryQuote(false);
     try {
       const response = await fetch(`/api/settlements/${encodeURIComponent(settlement.id)}/verify`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ demo }) });
-      const data = await response.json() as { settlement?: Settlement; error?: string };
-      if (!response.ok || !data.settlement) throw new Error(data.error ?? "Could not verify payment.");
+      const data = await response.json().catch(() => null) as { settlement?: Settlement; error?: string } | null;
+      if (!response.ok || !data?.settlement) throw new Error(apiError(response, data?.error, "Could not verify payment."));
       setStored(data.settlement);
       if (data.settlement.payment?.status === "PENDING") setNotice("No matching confirmed payment yet.");
       await onUpdated();
-    } catch (err) { setError(err instanceof Error ? err.message : "Could not verify payment."); }
+    } catch (err) { setError(friendlyError(err, "Could not verify payment.")); }
     finally { setBusy(false); }
   }
 
@@ -218,7 +250,7 @@ function SettlementModal({ circle, split, settlement, onClose, onUpdated, onMana
           <strong className="settle-amount">{money(split.yourShareUsd)}</strong>
         </div>
         {demoWallet && <div className="demo-notice"><Info size={17} /> <span><strong>Demo address.</strong> This request is simulation only. Never send funds to this wallet.</span></div>}
-        {!validWallet && payer && <div className="wallet-alert"><span>Add wallet for {payer.name}</span><button className="settle-button" onClick={() => onManageMember(payer.id)}>Manage wallet</button></div>}
+        {!validWallet && payer && <div className="wallet-alert"><span>Add wallet for {payer.name}</span><button className="settle-button" onClick={(event) => onManageMember(payer.id, event.currentTarget)}>Manage wallet</button></div>}
         {!payment && <>
         <label className="field-label" htmlFor="token">PAY WITH</label>
         <div className="select-wrap token-select">
@@ -230,7 +262,7 @@ function SettlementModal({ circle, split, settlement, onClose, onUpdated, onMana
         </div>
         {symbol === "CUSTOM" && <label className="field-label">SOLANA MINT ADDRESS<input className="mint-input" value={mint} onChange={(event) => setMint(event.target.value)} placeholder="Paste a base58 mint address" autoComplete="off" /></label>}
         <div className="quote-line" aria-live="polite">
-          {loading ? "Fetching a fresh quote…" : shielded ? <><span>{quote?.symbol} ✕ → USDC ✓</span><strong>{shieldAmount ? `${shieldAmount} USDC` : "Checking USDC…"}</strong></> : quote && amount ? <><span>{simulatedQuote ? "Demo quote · not live" : "Estimated amount"}</span><strong>{amount} {quote.symbol}</strong></> : null}
+          {loading ? "Fetching a fresh quote…" : shielded ? <><span>{quote?.symbol} ✕ → USDC ✓</span><strong>{shieldAmount ? `${shieldAmount} USDC` : "Checking USDC…"}</strong></> : quote && amount ? <><span>{quote.stale ? "Cached quote · may be out of date" : simulatedQuote ? "Demo quote · not live" : "Estimated amount"}</span><strong>{amount} {quote.symbol}</strong></> : null}
         </div>
         <Guard quote={quote} loading={loading} simulated={simulatedQuote} />
         <label className="shield-note"><LockKeyhole size={15} /><input type="checkbox" checked={autoShield} onChange={(event) => setAutoShield(event.target.checked)} /><span><strong>USDC auto-shield</strong> · Use USDC if the selected token is blocked. No swap is performed.</span></label>
@@ -263,7 +295,7 @@ function SettlementModal({ circle, split, settlement, onClose, onUpdated, onMana
         {payUrl && <><div className="pay-preview"><span>SOLANA PAY REQUEST</span><code>{payUrl}</code></div><div className="pay-preview"><span>RECIPIENT WALLET</span><code>{stored.recipient}</code></div><div className="editor-actions"><button className="settle-button" onClick={() => { void navigator.clipboard.writeText(payUrl).then(() => setNotice("Payment link copied."), () => setError("Could not copy the payment link.")); }}>Copy payment link</button><button className="settle-button" onClick={() => { void navigator.clipboard.writeText(stored.recipient).then(() => setNotice("Wallet address copied."), () => setError("Could not copy the wallet address.")); }}>Copy wallet</button></div></>}
         {payment.status === "PENDING" ? <div className="editor-actions">{!payment.demoOnly && <button className="settle-button" disabled={busy} onClick={() => void verify(false)}>Verify on-chain</button>}{(demoAllowed || payment.demoOnly) && <button className="settle-button" disabled={busy} onClick={() => void verify(true)}>Demo Confirm (no payment)</button>}</div> : <p className="modal-footnote"><strong>{payment.status === "DEMO" ? "Demo confirmed — no on-chain payment. Pot totals may include simulated contributions." : "PAID"}</strong></p>}
         </>}
-        {error && <p className="error-text" role="alert">{error}</p>}{notice && <p className="modal-footnote" role="status">{notice}</p>}
+        {error && <><p ref={errorMessage} className="error-text" role="alert" tabIndex={-1}>{error}</p>{canRetryQuote && !stored.payment && <button className="settle-button" onClick={() => { setError(""); setQuoteRetry((value) => value + 1); }}>Retry</button>}</>}{notice && <p className="modal-footnote" role="status">{notice}</p>}
     </dialog>
   );
 }
@@ -280,6 +312,10 @@ export default function Home() {
   const [guideStorageError, setGuideStorageError] = useState(false);
   const circle = circles.find((item) => item.id === circleId) ?? circles[0];
   const acceptServerLoad = useRef(true);
+  const settleTrigger = useRef<HTMLButtonElement>(null);
+  const settleTriggerKey = useRef<string | undefined>(undefined);
+  const pitchTrigger = useRef<HTMLButtonElement>(null);
+  const manageTrigger = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     try { setShowGuide(window.localStorage.getItem("soup-guide-dismissed") !== "true"); }
     catch { setShowGuide(true); setGuideStorageError(true); }
@@ -363,7 +399,7 @@ export default function Home() {
 
           <div className="circle-bar">
             <div className="circle-title"><div className="circle-icon">{circle.emoji}</div><div><span className="eyebrow">GATHERED AROUND</span><div className="circle-select-wrap"><select aria-label="Switch circle" value={circleId} onChange={(event) => { setCircleId(event.target.value); setActiveSplit(null); }}>{circles.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select><ChevronDown size={17} /></div><p>{circle.description}</p></div></div>
-            <div className="circle-people"><Avatars circle={circle} ids={circle.members.map((member) => member.id)} /><span>{circle.members.length} friends<br /><small>in this circle</small></span><button className="settle-button" onClick={() => setEditing(true)}>Manage</button></div>
+            <div className="circle-people"><Avatars circle={circle} ids={circle.members.map((member) => member.id)} /><span>{circle.members.length} friends<br /><small>in this circle</small></span><button className="settle-button" data-focus-trigger="manage" onClick={(event) => { manageTrigger.current = event.currentTarget; setEditing(true); }}>Manage</button></div>
           </div>
 
           <div className="overview-grid">
@@ -379,7 +415,7 @@ export default function Home() {
                 const progress = Math.min(100, Math.round(goal.savedUsd / goal.targetUsd * 100));
                 return <article className="goal-card" key={goal.id}>
                   <div className={`goal-art ${goal.color}`}><span className="goal-emoji">{goal.emoji}</span><span className="goal-doodle doodle-two" aria-hidden="true">✦</span><span className="goal-tag">THE GOOD STUFF</span></div>
-                  <div className="goal-body"><h3>{goal.name}</h3><p>{goal.description}</p><div className="progress-label"><strong>{money(goal.savedUsd)}</strong><span>of {money(goal.targetUsd)}</span></div>{Boolean(goal.demoSavedUsd) && <p>Includes {money(goal.demoSavedUsd ?? 0)} simulated</p>}<div className="progress-track"><div style={{ width: `${progress}%` }} /></div><div className="goal-meta"><Avatars circle={circle} ids={goal.contributors} small /><span>{progress}% there <span>·</span> {goal.due}</span></div><button className="settle-button pitch-button" onClick={() => setPitchGoal(goal)}>Pitch in</button></div>
+                  <div className="goal-body"><h3>{goal.name}</h3><p>{goal.description}</p><div className="progress-label"><strong>{money(goal.savedUsd)}</strong><span>of {money(goal.targetUsd)}</span></div>{Boolean(goal.demoSavedUsd) && <p>Includes {money(goal.demoSavedUsd ?? 0)} simulated</p>}<div className="progress-track"><div style={{ width: `${progress}%` }} /></div><div className="goal-meta"><Avatars circle={circle} ids={goal.contributors} small /><span>{progress}% there <span>·</span> {goal.due}</span></div><button className="settle-button pitch-button" data-focus-trigger={`pitch:${goal.id}`} onClick={(event) => { pitchTrigger.current = event.currentTarget; setPitchGoal(goal); }}>Pitch in</button></div>
                 </article>;
               })}
             </div>
@@ -391,7 +427,7 @@ export default function Home() {
               {circle.splits.map((split) => {
                 const payer = circle.members.find((member) => member.id === split.paidBy);
                 const payment = circle.settlements.find((entry) => entry.splitId === split.id)?.payment;
-                return <div className="ledger-row" key={split.id}><div className="split-emoji">{split.emoji}</div><div className="split-name"><strong>{split.name}</strong><span>{payer?.name} paid · {split.date}</span></div><div className="split-total"><strong>{money(split.totalUsd)}</strong><span>total</span></div><div className="split-share"><strong>{money(split.yourShareUsd)}</strong><span>your share</span></div><div className="ledger-action">{split.status === "unsettled" ? <button className="settle-button" onClick={() => setActiveSplit(split)}>{payment ? "Pending · View check" : <>Settle up <ArrowRight size={15} /></>}</button> : payment ? <button className="settle-button" onClick={() => setActiveSplit(split)}>{payment.status === "DEMO" ? "Demo receipt" : "Receipt"}</button> : <span className="settled"><Check size={14} /> Settled</span>}</div></div>;
+                return <div className="ledger-row" key={split.id}><div className="split-emoji">{split.emoji}</div><div className="split-name"><strong>{split.name}</strong><span>{payer?.name} paid · {split.date}</span></div><div className="split-total"><strong>{money(split.totalUsd)}</strong><span>total</span></div><div className="split-share"><strong>{money(split.yourShareUsd)}</strong><span>your share</span></div><div className="ledger-action">{split.status === "unsettled" ? <button className="settle-button" data-focus-trigger={`settle:${split.id}`} onClick={(event) => { settleTrigger.current = event.currentTarget; settleTriggerKey.current = `settle:${split.id}`; setActiveSplit(split); }}>{payment ? "Pending · View check" : <>Settle up <ArrowRight size={15} /></>}</button> : payment ? <button className="settle-button" data-focus-trigger={`settle:${split.id}`} onClick={(event) => { settleTrigger.current = event.currentTarget; settleTriggerKey.current = `settle:${split.id}`; setActiveSplit(split); }}>{payment.status === "DEMO" ? "Demo receipt" : "Receipt"}</button> : <span className="settled"><Check size={14} /> Settled</span>}</div></div>;
               })}
             </div>
           </section>
@@ -399,9 +435,9 @@ export default function Home() {
           <footer><span>Made with <Heart size={12} fill="currentColor" /> for your people.</span>{geckoLink}</footer>
         </div>
       </main>
-      {activeSplit && activeSettlement && <SettlementModal circle={circle} split={activeSplit} settlement={activeSettlement} onClose={() => setActiveSplit(null)} onUpdated={refreshCircles} onManageMember={(id) => { setActiveSplit(null); setEditMember(id); setEditing(true); }} />}
-      {editing && <CircleEditor circle={circle} memberId={editMember} onClose={() => { setEditing(false); setEditMember(undefined); }} onChange={(items) => { acceptServerLoad.current = false; setCircles(items); if (!items.some((item) => item.id === circleId)) { setCircleId(items[0].id); setEditing(false); } }} />}
-      {pitchGoal && <PitchIn circle={circle} goal={pitchGoal} onClose={() => setPitchGoal(null)} onCreated={(items, id) => { acceptServerLoad.current = false; setCircles(items); setPitchGoal(null); setActiveSplit(items.find((entry) => entry.id === circleId)?.splits.find((entry) => entry.id === id) ?? null); }} />}
+      {activeSplit && activeSettlement && <SettlementModal circle={circle} split={activeSplit} settlement={activeSettlement} onClose={() => { setActiveSplit(null); restoreFocus(settleTrigger.current, settleTriggerKey.current); }} onUpdated={refreshCircles} onManageMember={(id, trigger) => { manageTrigger.current = trigger; setActiveSplit(null); setEditMember(id); setEditing(true); }} />}
+      {editing && <CircleEditor circle={circle} memberId={editMember} onClose={() => { setEditing(false); setEditMember(undefined); restoreFocus(manageTrigger.current?.isConnected ? manageTrigger.current : settleTrigger.current, manageTrigger.current?.isConnected ? "manage" : settleTriggerKey.current ?? "manage"); }} onChange={(items) => { acceptServerLoad.current = false; setCircles(items); if (!items.some((item) => item.id === circleId)) { setCircleId(items[0].id); setEditing(false); } }} />}
+      {pitchGoal && <PitchIn circle={circle} goal={pitchGoal} onClose={() => { setPitchGoal(null); restoreFocus(pitchTrigger.current, `pitch:${pitchGoal.id}`); }} onCreated={(items, id) => { acceptServerLoad.current = false; setCircles(items); setPitchGoal(null); setActiveSplit(items.find((entry) => entry.id === circleId)?.splits.find((entry) => entry.id === id) ?? null); }} />}
     </div>
   );
 }
