@@ -10,6 +10,8 @@ export const SESSION_COOKIE = "soup_session";
 export const HOST_SESSION_COOKIE = "__Host-soup_session";
 export const MAX_VISITOR_SESSIONS = 200;
 export const VISITOR_TTL_MS = 24 * 60 * 60 * 1000;
+const MIN_EVICTION_IDLE_MS = 60 * 60 * 1000;
+const BLINK_TTL_SECONDS = 60 * 60;
 const WRITE_LIMIT = 60;
 const BIND_LIMIT = 8;
 const GLOBAL_BIND_LIMIT = 80;
@@ -40,7 +42,7 @@ type Runtime = {
 
 type Opened =
   | { type: "ready"; mode: VisitorMode; setCookie?: string; clearPlain?: boolean; busy?: string }
-  | { type: "reject" };
+  | { type: "reject"; status?: number; error?: string };
 
 function runtime(): Runtime {
   const g = globalThis as typeof globalThis & { __soupVisitor?: Runtime };
@@ -268,17 +270,20 @@ export function sessionCookie(token: string, request: Request): string {
   return parts.join("; ");
 }
 
-function blinkMac(sessionId: string, settlementId: string): string | null {
+function blinkMac(sessionId: string, settlementId: string, issuedAt: number): string | null {
   if (!SESSION_ID.test(sessionId) || settlementId.length < 1 || settlementId.length > 128) return null;
-  return mac("blink", sessionId, settlementId);
+  return mac("blink", sessionId, settlementId, String(issuedAt));
 }
 
 function verifyBlinkKey(key: string, settlementId: string): string | null {
-  const match = /^([0-9a-f]{32})\.([A-Za-z0-9_-]{43})$/.exec(key);
-  if (!match || !MAC.test(match[2])) return null;
-  const expected = blinkMac(match[1], settlementId);
+  const match = /^([0-9a-f]{32})\.(\d{10})\.([A-Za-z0-9_-]{43})$/.exec(key);
+  if (!match || !MAC.test(match[3])) return null;
+  const issuedAt = Number(match[2]);
+  const now = Math.floor(Date.now() / 1000);
+  if (issuedAt > now || now - issuedAt > BLINK_TTL_SECONDS) return null;
+  const expected = blinkMac(match[1], settlementId, issuedAt);
   if (!expected) return null;
-  const left = Buffer.from(match[2]);
+  const left = Buffer.from(match[3]);
   const right = Buffer.from(expected);
   if (left.length !== right.length || !timingSafeEqual(left, right)) return null;
   return match[1];
@@ -287,8 +292,9 @@ function verifyBlinkKey(key: string, settlementId: string): string | null {
 export function actionPathFor(mode: VisitorMode | undefined, settlementId: string): string {
   const base = `/api/actions/settle/${encodeURIComponent(settlementId)}`;
   if (!mode || mode.kind !== "session") return base;
-  const key = blinkMac(mode.id, settlementId);
-  return key ? `${base}?k=${encodeURIComponent(`${mode.id}.${key}`)}` : base;
+  const issuedAt = Math.floor(Date.now() / 1000);
+  const key = blinkMac(mode.id, settlementId, issuedAt);
+  return key ? `${base}?k=${encodeURIComponent(`${mode.id}.${issuedAt}.${key}`)}` : base;
 }
 
 async function persist(dir: string, registry: Map<string, number>) {
@@ -330,11 +336,12 @@ async function evictExpired(registry: Map<string, number>, now: number): Promise
   return removed;
 }
 
-async function pickOldest(registry: Map<string, number>, skipped: Set<string>): Promise<string | undefined> {
+async function pickOldest(registry: Map<string, number>, skipped: Set<string>, now: number): Promise<string | undefined> {
   const candidates: { id: string; seen: number; written: boolean }[] = [];
   for (const [id, seen] of registry) {
     if (skipped.has(id) || sessionIsBusy(id)) continue;
-    candidates.push({ id, seen, written: await hasStoreFile(id) });
+    const written = await hasStoreFile(id);
+    if (!written || now - seen >= MIN_EVICTION_IDLE_MS) candidates.push({ id, seen, written });
   }
   const unwritten = candidates.filter((candidate) => !candidate.written);
   const pool = unwritten.length > 0 ? unwritten : candidates;
@@ -349,7 +356,7 @@ async function evictOverflow(registry: Map<string, number>, room: boolean): Prom
   const skipped = new Set<string>();
   let removed = false;
   while (registry.size > limit) {
-    const id = await pickOldest(registry, skipped);
+    const id = await pickOldest(registry, skipped, Date.now());
     if (!id) break;
     if (await removeSession(registry, id)) removed = true;
     else skipped.add(id);
@@ -407,17 +414,18 @@ async function hydrate() {
   if (removed) await persist(dir, rt.registry);
 }
 
-async function remember(id: string, now: number, insert: boolean) {
+async function remember(id: string, now: number, insert: boolean): Promise<boolean> {
   const rt = runtime();
   const seen = rt.registry.get(id);
   if (seen !== undefined && now - seen > VISITOR_TTL_MS) {
-    if (!await removeSession(rt.registry, id)) return;
+    if (!await removeSession(rt.registry, id)) return false;
   }
   const known = rt.registry.has(id);
-  if (!known && !insert) return;
+  if (!known && !insert) return true;
   if (!known) {
     await evictExpired(rt.registry, now);
     await evictOverflow(rt.registry, true);
+    if (rt.registry.size >= visitorSessionCapacity()) return false;
   }
   rt.registry.set(id, now);
   const persisted = rt.persistedSeen.get(id);
@@ -426,6 +434,7 @@ async function remember(id: string, now: number, insert: boolean) {
     rt.persistedSeen = new Map(rt.registry);
     try { await utimes(sessionStorePath(id), new Date(now), new Date(now)); } catch { /* not written yet */ }
   }
+  return true;
 }
 
 function freshId(): string {
@@ -473,7 +482,9 @@ async function openVisitor(request: Request, write: boolean): Promise<Opened> {
     if (!take(rt.binds, ip, rateLimit("SOUP_BIND_RATE_LIMIT", BIND_LIMIT), now)) return { type: "reject" };
     if (!takeGlobal(rt, rateLimit("SOUP_BIND_GLOBAL_LIMIT", GLOBAL_BIND_LIMIT), now)) return { type: "reject" };
     const id = verified ?? freshId();
-    await remember(id, now, true);
+    if (!await remember(id, now, true)) {
+      return { type: "reject", status: 503, error: "Demo is busy, please try again later." };
+    }
     return readySession(id, request, cookie.clearPlain);
   });
 }
@@ -489,7 +500,9 @@ function applyCookies(response: Response, opened: Extract<Opened, { type: "ready
 export async function withVisitor(request: Request, options: { write?: boolean }, run: () => Promise<Response>): Promise<Response> {
   const opened = await openVisitor(request, options.write === true);
   if (opened.type === "reject") {
-    return Response.json({ error: "Too many changes from this network. Please wait a moment and try again." }, { status: 429, headers: { "Cache-Control": "no-store", "Retry-After": "60" } });
+    const status = opened.status ?? 429;
+    const error = opened.error ?? "Too many changes from this network. Please wait a moment and try again.";
+    return Response.json({ error }, { status, headers: { "Cache-Control": "no-store", ...(status === 429 ? { "Retry-After": "60" } : {}) } });
   }
   try {
     const response = await visitorContext.run(opened.mode, run);

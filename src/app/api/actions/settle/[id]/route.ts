@@ -13,7 +13,7 @@ export const dynamic = "force-dynamic";
 
 type Context = { params: Promise<{ id: string }> };
 const headers = { ...actionHeaders, "Cache-Control": "no-store" };
-const missing = () => Response.json({ message: "Settlement not found." }, { status: 404, headers });
+const missing = () => Response.json({ message: "This Blink link is unavailable or expired. Open SOUP to create a fresh link." }, { status: 404, headers });
 const limited = () => Response.json({ message: "Too many action requests. Please wait a moment." }, { status: 429, headers: { ...headers, "Retry-After": "60" } });
 
 export function OPTIONS() {
@@ -37,7 +37,11 @@ export async function GET(request: Request, { params }: Context) {
     const search = symbol ? new URLSearchParams({ token: symbol }) : new URLSearchParams({ mint: payment!.mint! });
     const current = await getQuoteResponse(search);
     const quote: unknown = await current.json();
-    const currentPrice = current.ok && quote && typeof quote === "object" && "usd" in quote && typeof quote.usd === "number" ? `Current CoinGecko price: $${quote.usd}.` : "Current CoinGecko quote unavailable.";
+    const currentPrice = current.ok && quote && typeof quote === "object" && "usd" in quote && typeof quote.usd === "number"
+      ? "stale" in quote && quote.stale === true
+        ? `Cached CoinGecko price: $${quote.usd}; it may be out of date.`
+        : `Current CoinGecko price: $${quote.usd}.`
+      : "Current CoinGecko quote unavailable.";
     const metadata = {
       type: "action",
       icon: new URL("/icon.svg", origin).toString(),

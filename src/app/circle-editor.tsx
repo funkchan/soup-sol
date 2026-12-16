@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { apiError, friendlyError } from "@/lib/client-errors";
 import type { Circle, Goal, Member, Split } from "@/lib/schema";
 
 type Kind = "circle" | "members" | "goals" | "splits";
@@ -14,7 +15,9 @@ export function CircleEditor({ circle, onChange, onClose, memberId }: { circle: 
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
+  const errorMessage = useRef<HTMLParagraphElement>(null);
   useEffect(() => { dialog.current?.showModal(); }, []);
+  useEffect(() => { if (error) errorMessage.current?.focus(); }, [error]);
   useEffect(() => { setConfirmDelete(false); }, [kind, selected]);
   const entries: Item[] = kind === "circle" ? [circle] : circle[kind];
   const current = entries.find((item) => item.id === selected);
@@ -47,14 +50,14 @@ export function CircleEditor({ circle, onChange, onClose, memberId }: { circle: 
     const url = current ? `${base}/${encodeURIComponent(current.id)}` : base;
     try {
       const response = await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) });
-      const data = await response.json() as { circles?: Circle[]; error?: string };
-      if (!response.ok || !data.circles) throw new Error(data.error ?? "Could not save changes.");
+      const data = await response.json().catch(() => null) as { circles?: Circle[]; error?: string } | null;
+      if (!response.ok || !data?.circles) throw new Error(apiError(response, data?.error, "Could not save changes."));
       onChange(data.circles);
       if (kind === "circle" && !current) onClose();
       else if (method === "DELETE") { setKind("circle"); setSelected(circle.id); }
       else if (!current) setSelected(data.circles.find((entry) => entry.id === circle.id)?.[kind as "members" | "goals" | "splits"].at(-1)?.id ?? "");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not save changes.");
+      setError(friendlyError(err, "Could not save changes."));
     } finally { setBusy(false); }
   }
 
@@ -68,7 +71,7 @@ export function CircleEditor({ circle, onChange, onClose, memberId }: { circle: 
       {fields[kind].map((field) => <label className="editor-label" key={field.key}>{field.label}{field.options ? <select name={field.key} defaultValue={String(values[field.key] ?? "")} required>{field.options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select> : <input name={field.key} type={field.type ?? "text"} step={field.type === "number" ? "any" : undefined} defaultValue={String(values[field.key] ?? "")} required={field.key !== "description" && field.key !== "due"} />}</label>)}
       {kind === "goals" && <fieldset className="editor-label"><legend>Contributors</legend>{people.map((person) => <label key={person.value}><input type="checkbox" name="contributors" value={person.value} defaultChecked={current ? (current as Goal).contributors.includes(person.value) : false} /> {person.label} </label>)}</fieldset>}
       {kind === "circle" && !current && <><label className="editor-label">First member name<input name="memberName" required /></label><label className="editor-label">Initials<input name="memberInitials" required /></label><label className="editor-label">First member Solana wallet<input name="memberWallet" required /></label></>}
-      {error && <p className="error-text" role="alert">{error}</p>}
+      {error && <p ref={errorMessage} className="error-text" role="alert" tabIndex={-1}>{error}</p>}
       <div className="editor-actions"><button className="settle-button" disabled={busy} type="submit">{current ? "Save changes" : "Create"}</button>{current && !confirmDelete && <button className="settle-button" disabled={busy} type="button" onClick={() => setConfirmDelete(true)}>Delete</button>}</div>
       {confirmDelete && <div role="alert"><p>Delete this item?</p><div className="editor-actions"><button type="button" className="settle-button" disabled={busy} onClick={() => { setConfirmDelete(false); void mutate("DELETE"); }}>Yes, delete</button><button type="button" className="settle-button" onClick={() => setConfirmDelete(false)}>Cancel</button></div></div>}
     </form>
